@@ -375,3 +375,25 @@ class SemanticEvidence(Fx):
         git(self.repo, "add", "-A"); git(self.repo, "commit", "-qm", "edit")
         self.assertFalse(self.verify(r, strict=True, key=self.KEY, require_review=True).ok)
         self.assertTrue(any("key" in x for x in E.check_approval(self.store, {"test_file_hash": "x"}, FP, RUN, None)))
+
+
+class PersistentReplay(Fx):
+    def test_record_bound_to_first_finding_across_processes(self):
+        r = self.record()
+        self.assertTrue(self.verify(r, register=True).ok)
+        self.assertTrue(self.verify(r, register=True).ok)  # same finding again is fine
+        v = E.verify_evidence(r["evidence_id"], self.store, self.repo, RUN, "another-fingerprint", register=True)
+        self.assertFalse(v.ok)
+        # a fresh interpreter sees the same registry
+        code = ("import sys; sys.path.insert(0, %r); from sdi_drift import evidence as E; "
+                "v = E.verify_evidence(%r, %r, %r, %r, %r, register=True); print(v.ok)") % (ROOT, r["evidence_id"], self.store, self.repo, RUN, FP)
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        self.assertEqual(out.stdout.strip(), "True")
+
+    def test_concurrent_claim_by_two_findings(self):
+        r = self.record()
+        a = E.verify_evidence(r["evidence_id"], self.store, self.repo, RUN, FP, register=True)
+        os.remove(os.path.join(self.store, "consumed", r["evidence_id"] + "x")) if False else None
+        self.assertTrue(a.ok)
+        b = E._register_use(os.path.realpath(self.store), r["evidence_id"], "other")
+        self.assertTrue(b)
