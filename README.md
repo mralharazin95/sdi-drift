@@ -118,6 +118,19 @@ The merged document feeds drift (`sdi-drift run`), the ASVS coverage status and 
 
 Results on the OWASP Benchmark for Python (1,230 tests) are in `benchmarks/BENCHMARKPYTHON.md`, as measured, with tool versions and benchmark commit. Reproduce with `scripts/run_benchmark.sh`. On that synthetic benchmark, Semgrep (security-audit + owasp-top-ten rule packs) scored +0.059 and Bandit +0.191 (TPR minus FPR, exact CWE match), so each finds a minority of the seeded vulnerabilities. This is why `scan` reports coverage gaps and why nothing here says code is secure.
 
+Results on real fixes (`benchmarks/REALFIX.md`, reproduce with `scripts/run_realfix_eval.sh`): from a seeded sample of 16 PyPI advisories with a public fix commit (OSV bulk export), 9 fix commits touched non-test Python files; both Bandit and Semgrep flagged the touched files at the vulnerable revision in 3 of 9 cases, and the fix cleared those findings in 2 of 9. A synthetic benchmark and real fix commits tell the same story: scanners alone see a minority, which is what the coverage gaps, the audit skill and the fix-loop evidence levels are for.
+
+## Use in CI (GitHub Action)
+
+```yaml
+- uses: mralharazin95/sdi-drift@main
+  with:
+    src: .
+    fail-on: high   # optional: exit 1 on any non-rejected finding at or above this severity
+```
+
+Writes `findings.json`, `REPORT.md` and `asvs-coverage.json` and uploads them as an artifact. `sdi-drift git` (drift across a commit range) and `sdi-drift run` (compare two scans) work the same way in a workflow.
+
 ## Repair: `sdi-drift fix`
 
 You asked "if it gets less secure, can it fix it?". The honest answer: the tool contains no AI model and does not write patches. It runs **your** coding agent (Claude Code, Codex, a script, anything with a command line) on the regressions, and then decides whether to **accept the patch as evidence-backed**. It never merges and never pushes.
@@ -149,6 +162,7 @@ What happens:
    - optional mutation check (on by default with security tests; `--no-revert-check` turns it off): the patch is reverted and every security test must **fail again**, or the test does not detect the vulnerability and the round is rejected. A run that passes is labelled "mutation-checked"
    - optional second-opinion gate: `--also-scan "<scanner cmd>"` (repeatable, same `{src}`/`{out}` contract). The patch must clear the targeted findings under **every** scanner and introduce none under any of them. This catches patches that fool one scanner's rules, such as aliasing a secret so only one scanner still sees it
    - optional container sandbox: `--sandbox auto` (default) runs the test commands in Docker with `--network none --cap-drop ALL --read-only` when Docker is usable, labels the evidence "unsandboxed" when it is not, and never fails the run for it. `--sandbox docker` fails closed when Docker is missing; `--sandbox off` never uses it. Commands must be runnable inside the image (`--sandbox-image`, default `python:3.12-slim`). Check your setup with `bash scripts/verify_docker.sh`
+   - CWE fix playbooks: for the classes sdi-drift sees most (SQLi, XSS, path traversal, hardcoded secrets, plus aliases) the brief carries the fix pattern that addresses the cause, and a patch whose added lines match a known fake-fix shape (escaping instead of parameterizing, splitting a secret into pieces, marking output "safe") is rejected. `--no-playbook-gate` disables the gate
 5. Every round is written to a hash-chained `ledger.jsonl` (brief hash, diff hash, scan hash, verdict, gate failures), plus a `report.html`. The report also shows **repair-induced drift**: the security score added by the repair attempts themselves, including rejected ones.
 
 Add `--pr-body review.md` to write a Markdown review bundle: findings, per-round evidence, the evidence level (mutation-checked, test-backed or scanner-only), the sandbox state, what was not checked, and a reviewer checklist. It is built only from the run's own data. The tool never opens a pull request.
@@ -244,6 +258,8 @@ sdi-drift git --range main~5..HEAD \
 ```
 
 الأوزان الافتراضية معايرة لقطاع التقنية المالية، وهي مأخوذة من التطبيق المرجعي للمؤشر. هي معاملات قابلة للضبط وليست حقيقة مطلقة. مرر `--weights my.json` لاستخدام أوزانك، وانشر أوزانك بجانب نتائجك.
+
+قياس الجودة على إصلاحات حقيقية (`benchmarks/REALFIX.md`، ويُعاد إنتاجه بـ `scripts/run_realfix_eval.sh`): من عينة عشوائية ببذرة ثابتة من 16 تنبيها على PyPI له commit إصلاح عام، 9 commits مسّت ملفات Python غير اختبارية؛ كل من Bandit وSemgrep أبلغ عن الملفات الملموسة عند النسخة المصابة في 3 من 9 حالات، وأزال الإصلاح تلك البلاغات في 2 من 9. الفاحص وحده يرى أقلية من الثغرات، ولهذا توجد فجوات التغطية ومهارة التدقيق ومستويات الدليل في حلقة الإصلاح.
 
 ### مهارة التدقيق اليدوي (`skills/sdi-drift-audit`)
 

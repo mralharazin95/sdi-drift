@@ -166,6 +166,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     ev.add_argument("--markdown")
     v = sub.add_parser("validate", help="check a findings.json against the sdi-findings/1 schema")
     v.add_argument("file")
+    rf = sub.add_parser("eval-realfix", help="scan the files touched by real CVE fix commits (OSV sample) at the vulnerable and fixed revisions")
+    rf.add_argument("--candidates", required=True, help="JSON list from the OSV bulk export (id, repo, fix, cwes)")
+    rf.add_argument("--n", type=int, default=20, help="sample size")
+    rf.add_argument("--seed", type=int, default=20261202)
+    rf.add_argument("--tools", default="bandit,semgrep")
+    rf.add_argument("--json", dest="json_out")
+    rf.add_argument("--markdown")
+    rf.add_argument("--timeout", type=int, default=600)
+    rf.add_argument("--export-date", default="unknown", help="date of the OSV bulk export, for the report header")
     mg = sub.add_parser("merge", help="merge findings documents (for example scanner output plus a manual-audit document) into one; recomputes corroboration, metrics, coverage gaps and the ASVS coverage status")
     mg.add_argument("files", nargs="+", help="findings.json files (at least two)")
     mg.add_argument("--out", default="sdi-drift-out", help="directory for merged findings.json, REPORT.md and asvs-coverage.json")
@@ -237,6 +246,27 @@ def main(argv: Optional[List[str]] = None) -> int:
             print("invalid:", e)
         print("valid" if not errs else f"{len(errs)} problem(s)")
         return 0 if not errs else 1
+
+    if a.mode == "eval-realfix":
+        from .realfix import run_eval, select, render_markdown as rf_md
+        import datetime
+        try:
+            sample = select(a.candidates, a.n, a.seed)
+            res = run_eval(sample, a.tools.split(","), timeout=a.timeout, progress=lambda m: print(m, file=sys.stderr))
+        except (ValueError, OSError, RuntimeError, json.JSONDecodeError) as e:
+            print(f"sdi-drift: error: {e}", file=sys.stderr)
+            return 2
+        meta = {"n": a.n, "seed": a.seed, "export_date": a.export_date,
+                "total": len(json.load(open(a.candidates, encoding="utf-8"))),
+                "run_date": datetime.date.today().isoformat()}
+        if a.json_out:
+            json.dump(res, open(a.json_out, "w", encoding="utf-8"), indent=1)
+        if a.markdown:
+            open(a.markdown, "w", encoding="utf-8").write(rf_md(res, meta))
+        for t, s in res["tools"].items():
+            print(f"{t}: flagged {s['flagged_pre']}/{s['fix_commits']} at parent ({s['flagged_pre_pct']:.0%}), "
+                  f"cleared at fix {s['cleared_at_fix']} ({s['cleared_pct']:.0%})")
+        return 0
 
     if a.mode == "merge":
         from .findings import merge_docs

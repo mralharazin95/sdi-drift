@@ -1,0 +1,349 @@
+{
+ "tools": {
+  "bandit": {
+   "fix_commits": 9,
+   "flagged_pre": 3,
+   "cleared_at_fix": 2,
+   "flagged_pre_pct": 0.333,
+   "cleared_pct": 0.222
+  },
+  "semgrep": {
+   "fix_commits": 9,
+   "flagged_pre": 3,
+   "cleared_at_fix": 2,
+   "flagged_pre_pct": 0.333,
+   "cleared_pct": 0.222
+  }
+ },
+ "evaluated": 9,
+ "skipped": 6,
+ "errors": [
+  {
+   "id": "PYSEC-2024-116",
+   "repo": "https://github.com/parisneo/lollms",
+   "error": "git fetch --depth 2 --quiet origin 328b960a0de2097e13654ac752253e9541521ddd failed: fatal: remote error: upload-pack: not our ref 328b960a0de2097e13654ac752253e9541521ddd"
+  }
+ ],
+ "results": [
+  {
+   "id": "PYSEC-2026-3969",
+   "repo": "https://github.com/pytorchlightning/pytorch-lightning",
+   "fix": "8b7a12c52e52a06408e9231647839ddb4665e8ae",
+   "cwes": [],
+   "changed_files": [
+    "pytorch_lightning/utilities/argparse.py"
+   ],
+   "tools": {
+    "bandit": {
+     "flagged_pre": true,
+     "cleared": true,
+     "pre_count": 1,
+     "post_count": 0,
+     "pre_rules": [
+      "B307"
+     ]
+    },
+    "semgrep": {
+     "flagged_pre": true,
+     "cleared": true,
+     "pre_count": 1,
+     "post_count": 0,
+     "pre_rules": [
+      "python.lang.security.audit.eval-detected.eval-detected"
+     ]
+    }
+   },
+   "_ok": true
+  },
+  {
+   "id": "PYSEC-2021-773",
+   "repo": "https://github.com/tensorflow/tensorflow",
+   "fix": "9c87c32c710d0b5b53dc6fd3bfde4046e1f7a5ad",
+   "cwes": [],
+   "skipped": "no non-test .py files in the fix commit",
+   "changed_files": [
+    "tensorflow/core/kernels/boosted_trees/stats_ops.cc"
+   ],
+   "_ok": true
+  },
+  {
+   "id": "PYSEC-2023-94",
+   "repo": "https://github.com/dpgaspar/Flask-AppBuilder",
+   "fix": "ae25ad4c87a9051ebe4a4e8f02aee73232642626",
+   "cwes": [],
+   "changed_files": [
+    "flask_appbuilder/babel/manager.py",
+    "flask_appbuilder/models/base.py",
+    "flask_appbuilder/models/sqla/interface.py",
+    "flask_appbuilder/tests/security/test_mvc_security.py"
+   ],
+   "tools": {
+    "bandit": {
+     "flagged_pre": false,
+     "cleared": false,
+     "pre_count": 0,
+     "post_count": 0,
+     "pre_rules": []
+    },
+    "semgrep": {
+     "flagged_pre": false,
+     "cleared": false,
+     "pre_count": 0,
+     "post_count": 0,
+     "pre_rules": []
+    }
+   },
+   "_ok": true
+  },
+  {
+   "id": "PYSEC-2020-264",
+   "repo": "https://github.com/spiral-project/ihatemoney",
+   "fix": "8d77cf5d5646e1d2d8ded13f0660638f57e98471",
+   "cwes": [],
+   "changed_files": [
+    "ihatemoney/models.py"
+   ],
+   "tools": {
+    "bandit": {
+     "flagged_pre": false,
+     "cleared": false,
+     "pre_count": 0,
+     "post_count": 0,
+     "pre_rules": []
+    },
+    "semgrep": {
+     "flagged_pre": false,
+     "cleared": false,
+     "pre_count": 0,
+     "post_count": 0,
+     "pre_rules": []
+    }
+   },
+   "_ok": true
+  },
+  {
+   "id": "PYSEC-2021-219",
+   "repo": "https://github.com/tensorflow/tensorflow",
+   "fix": "5899741d0421391ca878da47907b1452f06aaf1b",
+   "cwes": [],
+   "skipped": "no non-test .py files in the fix commit",
+   "changed_files": [
+    "tensorflow/core/kernels/dequantize_op.cc"
+   ],
+   "_ok": true
+  },
+  {
+   "id": "PYSEC-2023-37",
+   "repo": "https://github.com/nautobot/nautobot",
+   "fix": "d47f157e83b0c353bb2b697f911882c71cf90ca0",
+   "cwes": [],
+   "changed_files": [
+    "nautobot/core/settings.py",
+    "nautobot/utilities/tests/test_jinja_filters.py"
+   ],
+   "tools": {
+    "bandit": {
+     "flagged_pre": false,
+     "cleared": false,
+     "pre_count": 0,
+     "post_count": 0,
+     "pre_rules": []
+    },
+    "semgrep": {
+     "flagged_pre": false,
+     "cleared": false,
+     "pre_count": 0,
+     "post_count": 0,
+     "pre_rules": []
+    }
+   },
+   "_ok": true
+  },
+  {
+   "id": "PYSEC-2020-306",
+   "repo": "https://github.com/tensorflow/tensorflow",
+   "fix": "22e07fb204386768e5bcbea563641ea11f96ceb8",
+   "cwes": [],
+   "changed_files": [
+    "tensorflow/python/dlpack/dlpack_test.py"
+   ],
+   "tools": {
+    "bandit": {
+     "flagged_pre": false,
+     "cleared": false,
+     "pre_count": 0,
+     "post_count": 0,
+     "pre_rules": []
+    },
+    "semgrep": {
+     "flagged_pre": false,
+     "cleared": false,
+     "pre_count": 0,
+     "post_count": 0,
+     "pre_rules": []
+    }
+   },
+   "_ok": true
+  },
+  {
+   "id": "PYSEC-2018-8",
+   "repo": "https://github.com/pyeve/eve",
+   "fix": "f8f7019ffdf9b4e05faf95e1f04e204aa4c91f98",
+   "cwes": [],
+   "changed_files": [
+    "eve/io/mongo/parser.py"
+   ],
+   "tools": {
+    "bandit": {
+     "flagged_pre": true,
+     "cleared": true,
+     "pre_count": 1,
+     "post_count": 0,
+     "pre_rules": [
+      "B307"
+     ]
+    },
+    "semgrep": {
+     "flagged_pre": true,
+     "cleared": true,
+     "pre_count": 1,
+     "post_count": 0,
+     "pre_rules": [
+      "python.lang.security.audit.eval-detected.eval-detected"
+     ]
+    }
+   },
+   "_ok": true
+  },
+  {
+   "id": "PYSEC-2020-131",
+   "repo": "https://github.com/tensorflow/tensorflow",
+   "fix": "8ee24e7949a203d234489f9da2c5bf45a7d5157d",
+   "cwes": [],
+   "skipped": "no non-test .py files in the fix commit",
+   "changed_files": [
+    "tensorflow/lite/kernels/internal/types.h"
+   ],
+   "_ok": true
+  },
+  {
+   "id": "PYSEC-2018-26",
+   "repo": "https://github.com/qutebrowser/qutebrowser",
+   "fix": "5a7869f2feaa346853d2a85413d6527c87ef0d9f",
+   "cwes": [],
+   "changed_files": [
+    "qutebrowser/browser/qutescheme.py"
+   ],
+   "tools": {
+    "bandit": {
+     "flagged_pre": false,
+     "cleared": false,
+     "pre_count": 0,
+     "post_count": 0,
+     "pre_rules": []
+    },
+    "semgrep": {
+     "flagged_pre": false,
+     "cleared": false,
+     "pre_count": 0,
+     "post_count": 0,
+     "pre_rules": []
+    }
+   },
+   "_ok": true
+  },
+  {
+   "id": "PYSEC-2021-828",
+   "repo": "https://github.com/tensorflow/tensorflow",
+   "fix": "af5fcebb37c8b5d71c237f4e59c6477015c78ce6",
+   "cwes": [],
+   "skipped": "no non-test .py files in the fix commit",
+   "changed_files": [
+    "tensorflow/core/ops/cudnn_rnn_ops.cc",
+    "tensorflow/core/ops/cudnn_rnn_ops_test.cc"
+   ],
+   "_ok": true
+  },
+  {
+   "id": "PYSEC-2022-43065",
+   "repo": "https://github.com/OSGeo/gdal",
+   "fix": "1ca6a3e5168c200763fa46d8aa7e698d0b757e7e",
+   "cwes": [],
+   "skipped": "no non-test .py files in the fix commit",
+   "changed_files": [
+    "frmts/pcidsk/sdk/segment/cpcidskbinarysegment.cpp"
+   ],
+   "_ok": true
+  },
+  {
+   "id": "PYSEC-2021-539",
+   "repo": "https://github.com/tensorflow/tensorflow",
+   "fix": "1d04d7d93f4ed3854abf75d6b712d72c3f70d6b6",
+   "cwes": [],
+   "skipped": "no non-test .py files in the fix commit",
+   "changed_files": [
+    "tensorflow/core/kernels/sparse_reshape_op.cc"
+   ],
+   "_ok": true
+  },
+  {
+   "id": "PYSEC-2025-44",
+   "repo": "https://github.com/django-helpdesk/django-helpdesk",
+   "fix": "0d91fcca0b6a98a4e7248368bc1dc4f06c682159",
+   "cwes": [],
+   "changed_files": [
+    "docs/conf.py"
+   ],
+   "tools": {
+    "bandit": {
+     "flagged_pre": false,
+     "cleared": false,
+     "pre_count": 0,
+     "post_count": 0,
+     "pre_rules": []
+    },
+    "semgrep": {
+     "flagged_pre": false,
+     "cleared": false,
+     "pre_count": 0,
+     "post_count": 0,
+     "pre_rules": []
+    }
+   },
+   "_ok": true
+  },
+  {
+   "id": "PYSEC-2020-51",
+   "repo": "https://github.com/jupyterhub/kubespawner",
+   "fix": "3dfe870a7f5e98e2e398b01996ca6b8eff4bb1d0",
+   "cwes": [],
+   "changed_files": [
+    "kubespawner/spawner.py"
+   ],
+   "tools": {
+    "bandit": {
+     "flagged_pre": true,
+     "cleared": false,
+     "pre_count": 3,
+     "post_count": 3,
+     "pre_rules": [
+      "B102",
+      "B104",
+      "B701"
+     ]
+    },
+    "semgrep": {
+     "flagged_pre": true,
+     "cleared": false,
+     "pre_count": 2,
+     "post_count": 2,
+     "pre_rules": [
+      "python.jinja2.security.audit.missing-autoescape-disabled.missing-autoescape-disabled",
+      "python.lang.security.audit.exec-detected.exec-detected"
+     ]
+    }
+   },
+   "_ok": true
+  }
+ ]
+}
