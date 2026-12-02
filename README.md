@@ -102,6 +102,10 @@ sdi-drift scan . --out sdi-drift-out --require semgrep,gitleaks --fail-on high
 - **ASVS coverage status.** `asvs-coverage.json` lists every ASVS 4.0.3 requirement as `automated`, `partial` or `manual`. `partial` means a scanner that ran has a rule for a related weakness. It does not mean the requirement is met. Nothing is called "pass".
 - **What this cannot see:** authorization and business-logic flaws, and anything the scanners' rules do not know.
 
+## Measured detection quality
+
+Results on the OWASP Benchmark for Python (1,230 tests) are in `benchmarks/BENCHMARKPYTHON.md`, as measured, with tool versions and benchmark commit. Reproduce with `scripts/run_benchmark.sh`. On that synthetic benchmark, Semgrep (security-audit + owasp-top-ten rule packs) scored +0.059 and Bandit +0.191 (TPR minus FPR, exact CWE match), so each finds a minority of the seeded vulnerabilities. This is why `scan` reports coverage gaps and why nothing here says code is secure.
+
 ## Repair: `sdi-drift fix`
 
 You asked "if it gets less secure, can it fix it?". The honest answer: the tool contains no AI model and does not write patches. It runs **your** coding agent (Claude Code, Codex, a script, anything with a command line) on the regressions, and then decides whether to **accept the patch as evidence-backed**. It never merges and never pushes.

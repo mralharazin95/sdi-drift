@@ -152,6 +152,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     sc.add_argument("--triage", help="JSON file of false-positive entries, each with a reason")
     sc.add_argument("--fail-on", choices=["critical", "high", "medium", "low"], help="exit 1 if a non-rejected finding at or above this severity exists")
     sc.add_argument("--timeout", type=int, default=900)
+    ev = sub.add_parser("eval-benchmark", help="measure detection quality (TPR/FPR per CWE category) on a local clone of OWASP BenchmarkPython")
+    ev.add_argument("benchmark_dir", help="clone of https://github.com/OWASP-Benchmark/BenchmarkPython (GPL-3.0, not bundled)")
+    ev.add_argument("--tools", default="semgrep,bandit")
+    ev.add_argument("--semgrep-config", action="append", default=[])
+    ev.add_argument("--json", dest="json_out")
+    ev.add_argument("--markdown")
     v = sub.add_parser("validate", help="check a findings.json against the sdi-findings/1 schema")
     v.add_argument("file")
     r = sub.add_parser("run", help="compare SARIF files (or findings.json from `scan`) given in iteration order")
@@ -192,6 +198,23 @@ def main(argv: Optional[List[str]] = None) -> int:
               f"rounds: {len(res['rounds'])}  accepted: {res['accepted_rounds']}  repair-induced drift: {res['repair_induced_drift']}\n"
               f"ledger: {res['ledger']} (intact: {res['ledger_verified']})\nreport: {hp}")
         return 0 if res["remaining_targets"] == 0 else 1
+
+    if a.mode == "eval-benchmark":
+        from .evalbench import run_benchmark, render_markdown as bench_md
+        try:
+            res = run_benchmark(a.benchmark_dir, a.tools.split(","), a.semgrep_config)
+        except (ValueError, OSError, RuntimeError) as e:
+            print(f"sdi-drift: error: {e}", file=sys.stderr)
+            return 2
+        md = bench_md(res)
+        if a.json_out:
+            json.dump(res, open(a.json_out, "w", encoding="utf-8"), indent=1)
+        if a.markdown:
+            open(a.markdown, "w", encoding="utf-8").write(md)
+        for name, r in res["results"].items():
+            t = r["total"]
+            print(f"{name}: TPR {t['TPR']:.1%} FPR {t['FPR']:.1%} score {t['score']:+.3f}")
+        return 0
 
     if a.mode == "validate":
         try:
