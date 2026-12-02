@@ -27,6 +27,9 @@ MAX_EXPORT_FILES = 200
 MAX_EXPORT_BYTES = 8 << 20
 
 
+# Container-internal paths a policy check accepts as writable mounts. Not host temp files: Bandit B108 is a documented false positive (ADR 0002).
+WRITABLE_CONTAINER_PATHS = ("/scratch", "/tmp")  # nosec B108
+
 def check_profile(name: str) -> str:
     if name not in PROFILES:
         raise ValueError(f"execution profile must be one of {PROFILES}")
@@ -83,7 +86,7 @@ def lint_docker_argv(argv: List[str]) -> List[str]:
                 bad.append(f"forbidden mount: {spec.split(':')[0]}")
             if x != "--mount" and spec.split(":")[-1] not in ("ro", "rw"):
                 bad.append("mount without explicit ro/rw mode")
-            if spec.endswith(":rw") and "/scratch" not in spec and "/tmp" not in spec:
+            if spec.endswith(":rw") and not any(h in spec for h in WRITABLE_CONTAINER_PATHS):
                 bad.append("a non-scratch mount is writable (source must be read-only)")
         if x in ("-e", "--env") and i + 1 < len(a):
             name = a[i + 1].split("=", 1)[0]

@@ -259,3 +259,36 @@ class RealDocker(Fx):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SnapshotSafety(unittest.TestCase):
+    """Reproduced defect: the old snapshot code chmod-ed through symlinks, changing files outside the repository."""
+
+    def test_symlink_not_followed_and_outside_mode_unchanged(self):
+        from sdi_drift.evidence import snapshot_tree
+        import stat as st
+        root = tempfile.mkdtemp()
+        outside = os.path.join(root, "outside.txt")
+        open(outside, "w").write("secret")
+        os.chmod(outside, 0o600)
+        repo = os.path.join(root, "repo"); os.mkdir(repo)
+        open(os.path.join(repo, "a.py"), "w").write("x=1\n")
+        os.symlink("../outside.txt", os.path.join(repo, "link"))
+        os.mkdir(os.path.join(repo, ".git")); open(os.path.join(repo, ".git", "config"), "w").write("c")
+        dst = os.path.join(root, "snap")
+        excluded = snapshot_tree(repo, dst)
+        self.assertEqual(st.S_IMODE(os.stat(outside).st_mode), 0o600)
+        self.assertIn("link", excluded)
+        self.assertFalse(os.path.lexists(os.path.join(dst, "link")))
+        self.assertTrue(os.path.isfile(os.path.join(dst, "a.py")))
+        self.assertFalse(os.path.exists(os.path.join(dst, ".git")))
+        self.assertEqual(st.S_IMODE(os.stat(os.path.join(dst, "a.py")).st_mode), 0o600)
+
+    def test_hardlink_and_fifo_excluded(self):
+        from sdi_drift.evidence import snapshot_tree
+        root = tempfile.mkdtemp(); repo = os.path.join(root, "r"); os.mkdir(repo)
+        open(os.path.join(root, "o"), "w").write("x")
+        os.link(os.path.join(root, "o"), os.path.join(repo, "h"))
+        os.mkfifo(os.path.join(repo, "f"))
+        ex = snapshot_tree(repo, os.path.join(root, "s"))
+        self.assertEqual(sorted(ex), ["f", "h"])
