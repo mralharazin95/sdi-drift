@@ -18,3 +18,6 @@ sdi-drift = "sdi_drift.cli:main"
 
 [tool.setuptools]
 packages = ["sdi_drift"]
+
+[tool.setuptools.package-data]
+sdi_drift = ["data/*.json"]

@@ -1,0 +1,482 @@
+{
+ "version": "2.1.0",
+ "runs": [
+  {
+   "invocations": [
+    {
+     "executionSuccessful": true,
+     "toolExecutionNotifications": []
+    }
+   ],
+   "results": [
+    {
+     "fingerprints": {
+      "matchBasedId/v1": "requires login"
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "artifactLocation": {
+         "uri": "app.py",
+         "uriBaseId": "%SRCROOT%"
+        },
+        "region": {
+         "endColumn": 58,
+         "endLine": 17,
+         "snippet": {
+          "text": "    return subprocess.run(\"ping -c 1 \" + host, shell=True, capture_output=True)  # CWE-78"
+         },
+         "startColumn": 54,
+         "startLine": 17
+        }
+       }
+      }
+     ],
+     "message": {
+      "text": "Found 'subprocess' function 'run' with 'shell=True'. This is dangerous because this call will spawn the command using a shell process. Doing so propagates current shell settings and variables, which makes it much easier for a malicious actor to execute commands. Use 'shell=False' instead."
+     },
+     "properties": {},
+     "ruleId": "python.lang.security.audit.subprocess-shell-true.subprocess-shell-true"
+    },
+    {
+     "fingerprints": {
+      "matchBasedId/v1": "requires login"
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "artifactLocation": {
+         "uri": "app.py",
+         "uriBaseId": "%SRCROOT%"
+        },
+        "region": {
+         "endColumn": 30,
+         "endLine": 21,
+         "snippet": {
+          "text": "    return pickle.loads(data)  # CWE-502"
+         },
+         "startColumn": 12,
+         "startLine": 21
+        }
+       }
+      }
+     ],
+     "message": {
+      "text": "Avoid using `pickle`, which is known to lead to code execution vulnerabilities. When unpickling, the serialized data could be manipulated to run arbitrary code. Instead, consider serializing the relevant data as JSON or a similar text-based serialization format."
+     },
+     "properties": {},
+     "ruleId": "python.lang.security.deserialization.pickle.avoid-pickle"
+    },
+    {
+     "fingerprints": {
+      "matchBasedId/v1": "requires login"
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "artifactLocation": {
+         "uri": "app.py",
+         "uriBaseId": "%SRCROOT%"
+        },
+        "region": {
+         "endColumn": 36,
+         "endLine": 25,
+         "snippet": {
+          "text": "    return hashlib.md5(pw.encode()).hexdigest()  # CWE-327/328"
+         },
+         "startColumn": 12,
+         "startLine": 25
+        }
+       }
+      }
+     ],
+     "message": {
+      "text": "Detected MD5 hash algorithm which is considered insecure. MD5 is not collision resistant and is therefore not suitable as a cryptographic signature. Use SHA256 or SHA3 instead."
+     },
+     "properties": {},
+     "ruleId": "python.lang.security.insecure-hash-algorithms-md5.insecure-hash-algorithm-md5"
+    }
+   ],
+   "tool": {
+    "driver": {
+     "name": "Semgrep OSS",
+     "rules": [
+      {
+       "defaultConfiguration": {
+        "level": "error"
+       },
+       "helpUri": "https://semgrep.dev/r/python.lang.security.audit.subprocess-shell-true.subprocess-shell-true",
+       "id": "python.lang.security.audit.subprocess-shell-true.subprocess-shell-true",
+       "name": "python.lang.security.audit.subprocess-shell-true.subprocess-shell-true",
+       "properties": {
+        "precision": "very-high",
+        "tags": [
+         "CWE-78: Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')",
+         "MEDIUM CONFIDENCE",
+         "OWASP-A01:2017 - Injection",
+         "OWASP-A03:2021 - Injection",
+         "OWASP-A05:2025 - Injection",
+         "security"
+        ]
+       },
+       "shortDescription": {
+        "text": "Semgrep Finding: python.lang.security.audit.subprocess-shell-true.subprocess-shell-true"
+       }
+      },
+      {
+       "defaultConfiguration": {
+        "level": "warning"
+       },
+       "helpUri": "https://semgrep.dev/r/python.lang.security.deserialization.pickle.avoid-pickle",
+       "id": "python.lang.security.deserialization.pickle.avoid-pickle",
+       "name": "python.lang.security.deserialization.pickle.avoid-pickle",
+       "properties": {
+        "precision": "very-high",
+        "tags": [
+         "CWE-502: Deserialization of Untrusted Data",
+         "LOW CONFIDENCE",
+         "OWASP-A08:2017 - Insecure Deserialization",
+         "OWASP-A08:2021 - Software and Data Integrity Failures",
+         "OWASP-A08:2025 - Software or Data Integrity Failures",
+         "security"
+        ]
+       },
+       "shortDescription": {
+        "text": "Semgrep Finding: python.lang.security.deserialization.pickle.avoid-pickle"
+       }
+      },
+      {
+       "defaultConfiguration": {
+        "level": "warning"
+       },
+       "helpUri": "https://semgrep.dev/r/python.lang.security.insecure-hash-algorithms-md5.insecure-hash-algorithm-md5",
+       "id": "python.lang.security.insecure-hash-algorithms-md5.insecure-hash-algorithm-md5",
+       "name": "python.lang.security.insecure-hash-algorithms-md5.insecure-hash-algorithm-md5",
+       "properties": {
+        "precision": "very-high",
+        "tags": [
+         "CWE-327: Use of a Broken or Risky Cryptographic Algorithm",
+         "MEDIUM CONFIDENCE",
+         "OWASP-A02:2021 - Cryptographic Failures",
+         "OWASP-A03:2017 - Sensitive Data Exposure",
+         "OWASP-A04:2025 - Cryptographic Failures",
+         "security"
+        ]
+       },
+       "shortDescription": {
+        "text": "Semgrep Finding: python.lang.security.insecure-hash-algorithms-md5.insecure-hash-algorithm-md5"
+       }
+      },
+      {
+       "defaultConfiguration": {
+        "level": "warning"
+       },
+       "helpUri": "https://semgrep.dev/r/bash.curl.security.curl-eval.curl-eval",
+       "id": "bash.curl.security.curl-eval.curl-eval",
+       "name": "bash.curl.security.curl-eval.curl-eval",
+       "properties": {
+        "precision": "very-high",
+        "tags": [
+         "CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code ('Eval Injection')",
+         "MEDIUM CONFIDENCE",
+         "OWASP-A03:2021 - Injection",
+         "OWASP-A05:2025 - Injection",
+         "security"
+        ]
+       },
+       "shortDescription": {
+        "text": "Semgrep Finding: bash.curl.security.curl-eval.curl-eval"
+       }
+      },
+      {
+       "defaultConfiguration": {
+        "level": "error"
+       },
+       "helpUri": "https://semgrep.dev/r/c.lang.security.double-free.double-free",
+       "id": "c.lang.security.double-free.double-free",
+       "name": "c.lang.security.double-free.double-free",
+       "properties": {
+        "precision": "very-high",
+        "tags": [
+         "CWE-415: Double Free",
+         "LOW CONFIDENCE",
+         "OWASP-A01:2017 - Injection",
+         "OWASP-A03:2021 - Injection",
+         "OWASP-A05:2025 - Injection",
+         "security"
+        ]
+       },
+       "shortDescription": {
+        "text": "Semgrep Finding: c.lang.security.double-free.double-free"
+       }
+      },
+      {
+       "defaultConfiguration": {
+        "level": "error"
+       },
+       "helpUri": "https://semgrep.dev/r/c.lang.security.insecure-use-gets-fn.insecure-use-gets-fn",
+       "id": "c.lang.security.insecure-use-gets-fn.insecure-use-gets-fn",
+       "name": "c.lang.security.insecure-use-gets-fn.insecure-use-gets-fn",
+       "properties": {
+        "precision": "very-high",
+        "tags": [
+         "CWE-676: Use of Potentially Dangerous Function",
+         "MEDIUM CONFIDENCE",
+         "security"
+        ]
+       },
+       "shortDescription": {
+        "text": "Semgrep Finding: c.lang.security.insecure-use-gets-fn.insecure-use-gets-fn"
+       }
+      },
+      {
+       "defaultConfiguration": {
+        "level": "warning"
+       },
+       "helpUri": "https://semgrep.dev/r/c.lang.security.insecure-use-printf-fn.insecure-use-printf-fn",
+       "id": "c.lang.security.insecure-use-printf-fn.insecure-use-printf-fn",
+       "name": "c.lang.security.insecure-use-printf-fn.insecure-use-printf-fn",
+       "properties": {
+        "precision": "very-high",
+        "tags": [
+         "CWE-134: Use of Externally-Controlled Format String",
+         "LOW CONFIDENCE",
+         "security"
+        ]
+       },
+       "shortDescription": {
+        "text": "Semgrep Finding: c.lang.security.insecure-use-printf-fn.insecure-use-printf-fn"
+       }
+      },
+      {
+       "defaultConfiguration": {
+        "level": "warning"
+       },
+       "helpUri": "https://semgrep.dev/r/c.lang.security.insecure-use-scanf-fn.insecure-use-scanf-fn",
+       "id": "c.lang.security.insecure-use-scanf-fn.insecure-use-scanf-fn",
+       "name": "c.lang.security.insecure-use-scanf-fn.insecure-use-scanf-fn",
+       "properties": {
+        "precision": "very-high",
+        "tags": [
+         "CWE-676: Use of Potentially Dangerous Function",
+         "LOW CONFIDENCE",
+         "security"
+        ]
+       },
+       "shortDescription": {
+        "text": "Semgrep Finding: c.lang.security.insecure-use-scanf-fn.insecure-use-scanf-fn"
+       }
+      },
+      {
+       "defaultConfiguration": {
+        "level": "warning"
+       },
+       "helpUri": "https://semgrep.dev/r/c.lang.security.insecure-use-strcat-fn.insecure-use-strcat-fn",
+       "id": "c.lang.security.insecure-use-strcat-fn.insecure-use-strcat-fn",
+       "name": "c.lang.security.insecure-use-strcat-fn.insecure-use-strcat-fn",
+       "properties": {
+        "precision": "very-high",
+        "tags": [
+         "CWE-676: Use of Potentially Dangerous Function",
+         "LOW CONFIDENCE",
+         "security"
+        ]
+       },
+       "shortDescription": {
+        "text": "Semgrep Finding: c.lang.security.insecure-use-strcat-fn.insecure-use-strcat-fn"
+       }
+      },
+      {
+       "defaultConfiguration": {
+        "level": "warning"
+       },
+       "helpUri": "https://semgrep.dev/r/c.lang.security.insecure-use-string-copy-fn.insecure-use-string-copy-fn",
+       "id": "c.lang.security.insecure-use-string-copy-fn.insecure-use-string-copy-fn",
+       "name": "c.lang.security.insecure-use-string-copy-fn.insecure-use-string-copy-fn",
+       "properties": {
+        "precision": "very-high",
+        "tags": [
+         "CWE-676: Use of Potentially Dangerous Function",
+         "LOW CONFIDENCE",
+         "security"
+        ]
+       },
+       "shortDescription": {
+        "text": "Semgrep Finding: c.lang.security.insecure-use-string-copy-fn.insecure-use-string-copy-fn"
+       }
+      },
+      {
+       "defaultConfiguration": {
+        "level": "warning"
+       },
+       "helpUri": "https://semgrep.dev/r/c.lang.security.insecure-use-strtok-fn.insecure-use-strtok-fn",
+       "id": "c.lang.security.insecure-use-strtok-fn.insecure-use-strtok-fn",
+       "name": "c.lang.security.insecure-use-strtok-fn.insecure-use-strtok-fn",
+       "properties": {
+        "precision": "very-high",
+        "tags": [
+         "CWE-676: Use of Potentially Dangerous Function",
+         "LOW CONFIDENCE",
+         "security"
+        ]
+       },
+       "shortDescription": {
+        "text": "Semgrep Finding: c.lang.security.insecure-use-strtok-fn.insecure-use-strtok-fn"
+       }
+      },
+      {
+       "defaultConfiguration": {
+        "level": "warning"
+       },
+       "helpUri": "https://semgrep.dev/r/c.lang.security.random-fd-exhaustion.random-fd-exhaustion",
+       "id": "c.lang.security.random-fd-exhaustion.random-fd-exhaustion",
+       "name": "c.lang.security.random-fd-exhaustion.random-fd-exhaustion",
+       "properties": {
+        "precision": "very-high",
+        "tags": [
+         "CWE-774: Allocation of File Descriptors or Handles Without Limits or Throttling",
+         "MEDIUM CONFIDENCE",
+         "security"
+        ]
+       },
+       "shortDescription": {
+        "text": "Semgrep Finding: c.lang.security.random-fd-exhaustion.random-fd-exhaustion"
+       }
+      },
+      {
+       "defaultConfiguration": {
+        "level": "warning"
+       },
+       "helpUri": "https://semgrep.dev/r/c.lang.security.use-after-free.use-after-free",
+       "id": "c.lang.security.use-after-free.use-after-free",
+       "name": "c.lang.security.use-after-free.use-after-free",
+       "properties": {
+        "precision": "very-high",
+        "tags": [
+         "CWE-416: Use After Free",
+         "LOW CONFIDENCE",
+         "security"
+        ]
+       },
+       "shortDescription": {
+        "text": "Semgrep Finding: c.lang.security.use-after-free.use-after-free"
+       }
+      },
+      {
+       "defaultConfiguration": {
+        "level": "error"
+       },
+       "helpUri": "https://semgrep.dev/r/clojure.lang.security.documentbuilderfactory-xxe.documentbuilderfactory-xxe",
+       "id": "clojure.lang.security.documentbuilderfactory-xxe.documentbuilderfactory-xxe",
+       "name": "clojure.lang.security.documentbuilderfactory-xxe.documentbuilderfactory-xxe",
+       "properties": {
+        "precision": "very-high",
+        "tags": [
+         "CWE-611: Improper Restriction of XML External Entity Reference",
+         "HIGH CONFIDENCE",
+         "OWASP-A02:2025 - Security Misconfiguration",
+         "OWASP-A04:2017 - XML External Entities (XXE)",
+         "OWASP-A05:2021 - Security Misconfiguration",
+         "security"
+        ]
+       },
+       "shortDescription": {
+        "text": "Semgrep Finding: clojure.lang.security.documentbuilderfactory-xxe.documentbuilderfactory-xxe"
+       }
+      },
+      {
+       "defaultConfiguration": {
+        "level": "warning"
+       },
+       "helpUri": "https://semgrep.dev/r/clojure.lang.security.use-of-md5.use-of-md5",
+       "id": "clojure.lang.security.use-of-md5.use-of-md5",
+       "name": "clojure.lang.security.use-of-md5.use-of-md5",
+       "properties": {
+        "precision": "very-high",
+        "tags": [
+         "CWE-328: Use of Weak Hash",
+         "HIGH CONFIDENCE",
+         "OWASP-A02:2021 - Cryptographic Failures",
+         "OWASP-A03:2017 - Sensitive Data Exposure",
+         "OWASP-A04:2025 - Cryptographic Failures",
+         "security"
+        ]
+       },
+       "shortDescription": {
+        "text": "Semgrep Finding: clojure.lang.security.use-of-md5.use-of-md5"
+       }
+      },
+      {
+       "defaultConfiguration": {
+        "level": "warning"
+       },
+       "helpUri": "https://semgrep.dev/r/clojure.lang.security.use-of-sha1.use-of-sha1",
+       "id": "clojure.lang.security.use-of-sha1.use-of-sha1",
+       "name": "clojure.lang.security.use-of-sha1.use-of-sha1",
+       "properties": {
+        "precision": "very-high",
+        "tags": [
+         "CWE-327: Use of a Broken or Risky Cryptographic Algorithm",
+         "CWE-328: Use of Weak Hash",
+         "HIGH CONFIDENCE",
+         "OWASP-A02:2021 - Cryptographic Failures",
+         "OWASP-A03:2017 - Sensitive Data Exposure",
+         "OWASP-A04:2025 - Cryptographic Failures",
+         "security"
+        ]
+       },
+       "shortDescription": {
+        "text": "Semgrep Finding: clojure.lang.security.use-of-sha1.use-of-sha1"
+       }
+      },
+      {
+       "defaultConfiguration": {
+        "level": "error"
+       },
+       "helpUri": "https://semgrep.dev/r/csharp.dotnet.security.audit.ldap-injection.ldap-injection",
+       "id": "csharp.dotnet.security.audit.ldap-injection.ldap-injection",
+       "name": "csharp.dotnet.security.audit.ldap-injection.ldap-injection",
+       "properties": {
+        "precision": "very-high",
+        "tags": [
+         "CWE-90: Improper Neutralization of Special Elements used in an LDAP Query ('LDAP Injection')",
+         "MEDIUM CONFIDENCE",
+         "OWASP-A01:2017 - Injection",
+         "OWASP-A03:2021 - Injection",
+         "OWASP-A05:2025 - Injection",
+         "security"
+        ]
+       },
+       "shortDescription": {
+        "text": "Semgrep Finding: csharp.dotnet.security.audit.ldap-injection.ldap-injection"
+       }
+      },
+      {
+       "defaultConfiguration": {
+        "level": "warning"
+       },
+       "helpUri": "https://semgrep.dev/r/csharp.dotnet.security.audit.mass-assignment.mass-assignment",
+       "id": "csharp.dotnet.security.audit.mass-assignment.mass-assignment",
+       "name": "csharp.dotnet.security.audit.mass-assignment.mass-assignment",
+       "properties": {
+        "precision": "very-high",
+        "tags": [
+         "CWE-915: Improperly Controlled Modification of Dynamically-Determined Object Attributes",
+         "MEDIUM CONFIDENCE",
+         "OWASP-A08:2021 - Software and Data Integrity Failures",
+         "OWASP-A08:2025 - Software or Data Integrity Failures",
+         "security"
+        ]
+       },
+       "shortDescription": {
+        "text": "Semgrep Finding: csharp.dotnet.security.audit.mass-assignment.mass-assignment"
+       }
+      }
+     ],
+     "semanticVersion": "1.187.0"
+    }
+   }
+  }
+ ],
+ "$schema": "https://docs.oasis-open.org/sarif/sarif/v2.1.0/os/schemas/sarif-schema-2.1.0.json"
+}

@@ -15,6 +15,7 @@ from . import __version__
 from .core import Report, Weights, analyze, evaluate_policy, noise
 from .html import render_html
 from .sarif import Provenance, Snapshot, load_sarif
+from .findings import validate as validate_findings, to_snapshot
 
 
 def render_text(r: Report, explain: bool = False) -> str:
@@ -98,6 +99,14 @@ def snapshots_from_git(repo: str, rev_range: str, cmd: str, loc: int = 0, config
     return snaps
 
 
+def _load_any(path: str, loc: int, root: Optional[str]) -> Snapshot:
+    with open(path, "r", encoding="utf-8") as f:
+        head = f.read(4096)
+    if '"sdi-findings/' in head:
+        return to_snapshot(json.load(open(path, encoding="utf-8")), os.path.basename(path))
+    return load_sarif(path, snapshot_id=os.path.basename(path), loc_effective=loc, root=root)
+
+
 def _common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--weights", help="JSON file with cwe_weights / severity_multipliers")
     p.add_argument("--json", dest="json_out", help="write full report as JSON")
@@ -134,7 +143,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     f.add_argument("--security-test-cmd", action="append", default=[], help="optional test-first gate (repeatable): must FAIL on the baseline and PASS after the patch; keep it out of --test-cmd")
     f.add_argument("--security-test-file", action="append", default=[], help="glob of the security test files (protected from agent edits)")
     f.add_argument("--pr-body", help="write a Markdown review bundle (evidence, residual risks, checklist) to this path; the tool never opens a PR")
-    r = sub.add_parser("run", help="compare SARIF files given in iteration order")
+    sc = sub.add_parser("scan", help="run the installed scanners (Semgrep, Bandit, gitleaks, OSV-Scanner, pip-audit, npm audit) and merge into findings.json")
+    sc.add_argument("src", nargs="?", default=".")
+    sc.add_argument("--tools", help="comma-separated subset (default: all that apply)")
+    sc.add_argument("--require", help="comma-separated tools that MUST run ok; exit 3 otherwise (fail closed)")
+    sc.add_argument("--out", default="sdi-drift-out")
+    sc.add_argument("--semgrep-config", action="append", default=[], help="Semgrep config (repeatable; default p/security-audit and p/owasp-top-ten)")
+    sc.add_argument("--triage", help="JSON file of false-positive entries, each with a reason")
+    sc.add_argument("--fail-on", choices=["critical", "high", "medium", "low"], help="exit 1 if a non-rejected finding at or above this severity exists")
+    sc.add_argument("--timeout", type=int, default=900)
+    v = sub.add_parser("validate", help="check a findings.json against the sdi-findings/1 schema")
+    v.add_argument("file")
+    r = sub.add_parser("run", help="compare SARIF files (or findings.json from `scan`) given in iteration order")
     r.add_argument("sarif", nargs="+", help="SARIF files, oldest first (at least two)")
     r.add_argument("--root", help="scan root to strip from absolute result paths (when scanners emit absolute URIs)")
     r.add_argument("--loc", help="comma-separated effective LOC per snapshot (enables per-kLOC scoring)")
@@ -173,6 +193,42 @@ def main(argv: Optional[List[str]] = None) -> int:
               f"ledger: {res['ledger']} (intact: {res['ledger_verified']})\nreport: {hp}")
         return 0 if res["remaining_targets"] == 0 else 1
 
+    if a.mode == "validate":
+        try:
+            errs = validate_findings(json.load(open(a.file, encoding="utf-8")))
+        except (OSError, json.JSONDecodeError) as e:
+            print(f"sdi-drift: error: {e}", file=sys.stderr)
+            return 2
+        for e in errs:
+            print("invalid:", e)
+        print("valid" if not errs else f"{len(errs)} problem(s)")
+        return 0 if not errs else 1
+
+    if a.mode == "scan":
+        from .scan import scan as run_scan, write_outputs
+        try:
+            doc = run_scan(a.src, tools=a.tools.split(",") if a.tools else None, opts={"semgrep_config": a.semgrep_config},
+                           require=a.require.split(",") if a.require else None, triage_path=a.triage, timeout=a.timeout)
+            paths = write_outputs(doc, a.out)
+        except (ValueError, OSError, RuntimeError) as e:
+            print(f"sdi-drift: error: {e}", file=sys.stderr)
+            return 2
+        m = doc["metrics"]
+        print("tools: " + ", ".join(f"{t['tool']}={t['status']}({t['finding_count']})" for t in doc["tools"]))
+        print("findings: " + ", ".join(f"{c}={v['count']}" for c, v in m["by_category"].items()) + f"; corroborated={m['corroborated']}")
+        print("report: " + paths["report"] + "\nfindings: " + paths["findings"] + "\nasvs: " + paths["asvs"])
+        miss = doc["run"]["required_missing"]
+        if miss:
+            print("FAIL: required tool(s) did not run: " + ", ".join(miss), file=sys.stderr)
+            return 3
+        if a.fail_on:
+            lv = ["LOW", "MEDIUM", "HIGH", "CRITICAL"]
+            bad = [f for f in doc["findings"] if f["verdict"] != "rejected" and f["severity"] in lv[lv.index(a.fail_on.upper()):]]
+            if bad:
+                print(f"FAIL: {len(bad)} finding(s) at or above {a.fail_on}", file=sys.stderr)
+                return 1
+        return 0
+
     if a.mode == "noise":
         try:
             s1, s2 = (load_sarif(p, snapshot_id=os.path.basename(p), root=a.root) for p in a.sarif)
@@ -190,7 +246,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             locs = [int(x) for x in a.loc.split(",")] if a.loc else [0] * len(a.sarif)
             if len(locs) != len(a.sarif):
                 ap.error("--loc needs one value per SARIF file")
-            snaps = [load_sarif(p, snapshot_id=os.path.basename(p), loc_effective=l, root=a.root) for p, l in zip(a.sarif, locs)]
+            snaps = [_load_any(p, l, a.root) for p, l in zip(a.sarif, locs)]
         else:
             snaps = snapshots_from_git(a.repo, a.rng, a.cmd, a.loc, a.config_file)
         report = analyze(snaps, w)

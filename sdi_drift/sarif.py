@@ -8,6 +8,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
+from .findings import normalize_path
+
 MAX_SARIF_BYTES = 200_000_000
 _CWE_RE = re.compile(r"cwe[-_ :/]*0*(\d+)", re.IGNORECASE)
 
@@ -101,7 +103,7 @@ def _rel(uri: str, root: Optional[str]) -> str:
         r = root.rstrip("/") + "/"
         if uri.startswith(r):
             uri = uri[len(r):]
-    return uri.lstrip("/") if root else uri
+    return normalize_path(uri.lstrip("/") if root else uri)
 
 
 def load_sarif(path: str, snapshot_id: Optional[str] = None, loc_effective: int = 0, root: Optional[str] = None) -> Snapshot:

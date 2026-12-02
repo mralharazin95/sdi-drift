@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Step 0 and 1 (standards roadmap): `scan` runs Semgrep, Bandit, gitleaks, OSV-Scanner, pip-audit and npm audit and merges them into `findings.json` (schema `sdi-findings/1`, `validate` command). Provenance per tool run, fail-closed `--require`, cross-tool corroboration, triage with required reasons, OWASP Top 10:2021 and CWE Top 25 (2025) tags, ASVS 4.0.3 coverage status per requirement. Hash in built file names is ignored in fingerprints. `run` accepts findings.json files.
 - `fix --pr-body FILE`: Markdown review bundle (findings, per-round evidence, evidence level, not-checked list, reviewer checklist). Built from run data only; never opens a PR.
 - `fix --security-test-cmd` / `--security-test-file`: optional test-first gate. The test must fail on the baseline and pass after the patch (worktree and fresh checkout). Results are labelled test-backed or scanner-only.
 

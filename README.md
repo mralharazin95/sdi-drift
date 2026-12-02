@@ -79,6 +79,29 @@ peak drift: +10.50   gross regression: 15.00   reintroduced findings: 1   disapp
 
 Weights: the defaults are the FinTech-calibrated weights from the SDI reference implementation. They are hyperparameters, not ground truth. Pass `--weights my.json` (`cwe_weights`, `severity_multipliers`, `normalize_by_loc`, `loc_normalization_unit`) and publish your weights next to your results.
 
+## Scan: one command, several scanners (`sdi-drift scan`)
+
+`sdi-drift` bundles no scanner. `scan` runs the ones you installed, with fixed argument lists (no shell), reads their machine output and merges everything into one `findings.json` (schema `sdi-findings/1`, check it with `sdi-drift validate`).
+
+| Category | Tools | Notes |
+|---|---|---|
+| sast | Semgrep, Bandit | CodeQL SARIF can still be fed to `run` |
+| secrets | gitleaks | secrets are redacted, never stored |
+| dependencies | OSV-Scanner, pip-audit, npm audit | needs network for the advisory databases |
+
+```bash
+sdi-drift scan . --out sdi-drift-out --require semgrep,gitleaks --fail-on high
+```
+
+- **Fail closed.** A missing or failed tool is a coverage gap in the report, never "no findings". `--require` makes the run exit 3 if a named tool did not run.
+- **Provenance.** Each tool run records version, command hash, ruleset hash and the scanned input hash, so two scans can be compared like for like. `sdi-drift run a/findings.json b/findings.json` computes drift from two scans.
+- **Categories stay separate.** Code weaknesses, secrets and vulnerable dependencies are reported as three counts, never one blended score.
+- **Duplicates across tools** are marked as corroborated, not deleted, so per-tool counts stay true.
+- **Verdicts.** Every finding is `needs_validation`. `confirmed` needs a recorded reproducing test. `rejected` needs a reason in a `--triage` file.
+- **Tags, not claims.** Findings carry their OWASP Top 10:2021 category and 2025 CWE Top 25 membership, using OWASP's and MITRE's own lists (stored in `sdi_drift/data` with their source). A tag helps reading the result. It does not mean the code was assessed against that standard.
+- **ASVS coverage status.** `asvs-coverage.json` lists every ASVS 4.0.3 requirement as `automated`, `partial` or `manual`. `partial` means a scanner that ran has a rule for a related weakness. It does not mean the requirement is met. Nothing is called "pass".
+- **What this cannot see:** authorization and business-logic flaws, and anything the scanners' rules do not know.
+
 ## Repair: `sdi-drift fix`
 
 You asked "if it gets less secure, can it fix it?". The honest answer: the tool contains no AI model and does not write patches. It runs **your** coding agent (Claude Code, Codex, a script, anything with a command line) on the regressions, and then decides whether to **accept the patch as evidence-backed**. It never merges and never pushes.

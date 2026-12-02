@@ -33,3 +33,20 @@ jobs:
           python-version: "3.12"
       - run: pip install semgrep
       - run: SDI_REAL_SEMGREP=1 python -m unittest tests.test_sarif_html.LiveSemgrep -v
+  live-tools:
+    # real scanners against the seeded demo app: proves the adapters work with current tool output
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install semgrep bandit pip-audit
+      - name: gitleaks and osv-scanner
+        run: |
+          mkdir -p "$HOME/bin"
+          curl -sSL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz | tar xz -C "$HOME/bin" gitleaks
+          curl -sSL https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64 -o "$HOME/bin/osv-scanner"
+          chmod +x "$HOME/bin/osv-scanner"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+      - run: SDI_LIVE_TOOLS=1 python -m unittest tests.test_scan.Live -v

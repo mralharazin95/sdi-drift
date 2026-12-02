@@ -1,0 +1,30 @@
+{
+ "source": "2025 CWE Top 25 Most Dangerous Software Weaknesses, https://cwe.mitre.org/top25/archive/2025/2025_cwe_top25.html (rank order as listed on the page)",
+ "cwes": [
+  79,
+  89,
+  352,
+  862,
+  787,
+  22,
+  416,
+  125,
+  78,
+  94,
+  120,
+  434,
+  476,
+  121,
+  502,
+  122,
+  863,
+  20,
+  284,
+  200,
+  306,
+  918,
+  77,
+  639,
+  770
+ ]
+}
