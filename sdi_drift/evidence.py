@@ -21,6 +21,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import shutil
 import stat
@@ -33,6 +34,7 @@ from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
 from .sandbox import Sandbox, resolve
+from . import execprofile as X
 
 SCHEMA = "sdi-evidence/1"
 OUTCOME_PREFIX = "SDI-EVIDENCE-OUTCOME "
@@ -49,7 +51,7 @@ REQUIRED_FIELDS = (
     "test_file", "test_file_hash", "fixture_hashes", "command", "execution_policy", "container_image", "container_image_digest",
     "sandbox", "started_at", "completed_at", "exit_status", "timed_out", "expected_outcome", "observed_outcome",
     "stdout_hash", "stderr_hash", "artifacts", "resource_limits", "network_isolated", "filesystem_isolated",
-    "execution_status", "verification_component", "runner_kind",
+    "execution_status", "verification_component", "runner_kind", "execution_profile", "sandbox_validation",
 )
 
 
@@ -165,7 +167,10 @@ def validate_request(req: Request, repo: str) -> List[str]:
 
 MAX_SNAPSHOT_FILES = 50000
 # A mount point inside the container, not a host temp path. Bandit B108 is a documented false positive here (ADR 0001).
-CONTAINER_TMPFS = "/tmp:rw,size=64m"  # nosec B108
+CONTAINER_TMPFS = "/tmp:rw,noexec,nosuid,size=64m"  # nosec B108
+SCRATCH_QUOTA = 32 << 20
+FSIZE_LIMIT = 8 << 20
+_PIN_RE = re.compile(r"^(?:[A-Za-z0-9._/:-]+@)?(sha256:[0-9a-f]{64})$")
 
 
 def snapshot_tree(src: str, dst: str, readable_by_others: bool = False) -> List[str]:
@@ -211,12 +216,12 @@ def snapshot_tree(src: str, dst: str, readable_by_others: bool = False) -> List[
     return excluded
 
 
-def _docker_argv(sb: Sandbox, src: str, argv: List[str], name: str) -> List[str]:
+def _docker_argv(sb: Sandbox, src: str, argv: List[str], name: str, scratch: Optional[str] = None) -> List[str]:
     uid = os.getuid() if hasattr(os, "getuid") else 1000
-    return [sb.binary, "run", "--rm", "--name", name, "--network", "none", "--cap-drop", "ALL",
+    return [sb.binary, "run", "--rm", "--pull", "never", "--name", name, "--network", "none", "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges", "--pids-limit", "128", "--memory", "512m", "--cpus", "1",
             "--read-only", "--tmpfs", CONTAINER_TMPFS, "-u", f"{uid or 65534}:{uid or 65534}", "-e", "HOME=/tmp",
-            "-v", f"{src}:/work:ro", "-w", "/work", sb.image] + argv
+            "--ulimit", f"fsize={FSIZE_LIMIT}:{FSIZE_LIMIT}", "-v", f"{src}:/work:ro"] + (["-v", f"{scratch}:/scratch:rw"] if scratch else []) + ["-w", "/work", sb.image] + argv
 
 
 def _store_check(store: str, repo: str) -> Optional[str]:
@@ -226,14 +231,29 @@ def _store_check(store: str, repo: str) -> Optional[str]:
     return None
 
 
+def _inspect_image(sb: Sandbox, ref: str):
+    """(Id, repo digests) of a local image, or None. Never pulls."""
+    p = subprocess.run([sb.binary, "image", "inspect", "--format", "{{.Id}} {{json .RepoDigests}}", ref], capture_output=True, text=True, timeout=30)
+    if p.returncode != 0:
+        return None
+    iid, _, rd = p.stdout.strip().partition(" ")
+    try:
+        digests = json.loads(rd) if rd else []
+    except ValueError:
+        digests = []
+    return iid, [str(d) for d in digests or []]
+
+
 def run_reproduction(req: Request, repo: str, store: str, run_id: str, sandbox: Optional[Sandbox] = None,
-                     timeout: int = 120, key: Optional[bytes] = None) -> Dict:
+                     timeout: int = 120, key: Optional[bytes] = None, profile: str = "strict",
+                     approved_digests: Optional[List[str]] = None) -> Dict:
     """Run the proposed test in a read-only Docker sandbox and write an evidence record. Fails closed:
     when Docker is unusable nothing is executed and the record says so (execution_status != completed)."""
     repo = os.path.realpath(repo)
     why = validate_request(req, repo) or ([_store_check(store, repo)] if _store_check(store, repo) else [])
     if why:
         raise PermissionError("; ".join(why))
+    X.check_profile(profile)
     sb = sandbox or resolve("auto")
     os.makedirs(os.path.join(store, "artifacts"), mode=0o755, exist_ok=True)
     eid = "ev-" + uuid.uuid4().hex
@@ -248,7 +268,12 @@ def run_reproduction(req: Request, repo: str, store: str, run_id: str, sandbox: 
         "stdout_hash": "", "stderr_hash": "", "artifacts": [], "resource_limits": {"timeout_s": timeout, "memory": "512m", "pids": 128, "cpus": 1, "output_bytes": MAX_OUTPUT},
         "network_isolated": False, "filesystem_isolated": False, "execution_status": "not_run",
         "verification_component": "sdi-drift-evidence/1", "runner_kind": "none",
+        "execution_profile": profile, "sandbox_validation": {"lint": [], "probe_ok": False, "probe": {}},
     }
+    if profile == "source-only":
+        rec["execution_status"] = "runner_unavailable"
+        rec["note"] = "source-only profile: target code is never executed"
+        return _write(rec, store, key)
     if sb.effective != "docker":
         rec["execution_status"] = "runner_unavailable"
         rec["note"] = "no usable sandbox (" + (sb.reason or "unknown") + "); nothing was executed"
@@ -257,26 +282,101 @@ def run_reproduction(req: Request, repo: str, store: str, run_id: str, sandbox: 
     try:
         dst = os.path.join(snap, "src")
         rec["snapshot_excluded"] = snapshot_tree(repo, dst, readable_by_others=(os.getuid() == 0 if hasattr(os, "getuid") else False))
+        have = _inspect_image(sb, sb.image)
+        rec["container_image_pinned"] = False
+        if profile == "strict":
+            # R-10: strict executes an immutable reference only (name@sha256:... or sha256:<image id>) whose digest the operator approved
+            # in advance. A tag is never executed, and a digest recorded after the fact is not a pin.
+            m = _PIN_RE.match(sb.image)
+            if not m:
+                rec["execution_status"] = "runner_unavailable"
+                rec["note"] = "strict profile: the image must be referenced by digest (name@sha256:<digest> or sha256:<image id>), not by tag; nothing was executed"
+                return _write(rec, store, key)
+            if m.group(1) not in set(approved_digests or []):
+                rec["execution_status"] = "runner_unavailable"
+                rec["note"] = "strict profile: the image digest is not in the approved list; nothing was executed and nothing was pulled"
+                return _write(rec, store, key)
+            if have is not None and m.group(1) != have[0] and not any(d.endswith("@" + m.group(1)) for d in have[1]):
+                have = None  # present locally under that name but not with that digest
+            if have is not None:
+                rec.update({"container_image_pinned": True, "container_image_ref": sb.image, "pinned_digest": m.group(1),
+                            "container_image_repo_digests": have[1]})
+        if have is None:  # never pull implicitly while running target code: the operator pulls (and ideally pins) the image first
+            rec["execution_status"] = "runner_unavailable"
+            rec["note"] = f"image {sb.image} is not present locally and the runner never pulls images implicitly; pull it first (`docker pull`), ideally by digest; nothing was executed"
+            return _write(rec, store, key)
         name = "sdi-ev-" + secrets.token_hex(6)
-        cmd = _docker_argv(sb, dst, argv_tail, name)
+        scratch = os.path.join(snap, "scratch")
+        os.makedirs(scratch, mode=0o700)
+        cmd = _docker_argv(sb, dst, argv_tail, name, scratch)
+        prefix = cmd[: len(cmd) - len(argv_tail)]
+        lint = X.lint_docker_argv(cmd)
+        rec["sandbox_validation"]["lint"] = lint
+        if lint:
+            rec["execution_status"] = "runner_unavailable"
+            rec["note"] = "sandbox command line failed the execution-profile lint; nothing was executed"
+            return _write(rec, store, key)
+        # R-09: create the container without starting it, read back what the daemon will actually apply, and only then start it
+        mk = subprocess.run([cmd[0], "create"] + cmd[2:], capture_output=True, text=True, timeout=60)
+        if mk.returncode != 0:
+            rec["execution_status"] = "runner_unavailable"
+            rec["note"] = "the container could not be created; nothing was executed"
+            return _write(rec, store, key)
+        try:
+            ins = subprocess.run([cmd[0], "inspect", name], capture_output=True, text=True, timeout=30)
+            sub = X.effective_subset(json.loads(ins.stdout)) if ins.returncode == 0 else {}
+            if sub.get("image_id"):  # environment baked into the pinned image is the image's own, not something the run injected
+                ie = subprocess.run([cmd[0], "image", "inspect", "--format", "{{json .Config.Env}}", sub["image_id"]], capture_output=True, text=True, timeout=30)
+                try:
+                    sub["image_env"] = [str(x) for x in (json.loads(ie.stdout) or [])] if ie.returncode == 0 else []
+                except (ValueError, TypeError):
+                    sub["image_env"] = []
+        except ValueError:
+            sub = {}
+        pin_id = have[0] if (profile == "strict" and have) else ""
+        eff = X.effective_failures(sub, pin_id)
+        rec["sandbox_validation"].update({"effective_config": sub, "effective_failures": eff})
+        if eff:
+            subprocess.run([cmd[0], "rm", "-f", name], capture_output=True, timeout=30)
+            rec["execution_status"] = "runner_unavailable"
+            rec["note"] = "the effective container configuration violates the execution policy (" + "; ".join(eff)[:200] + "); nothing was executed"
+            return _write(rec, store, key)
+        if profile == "strict":
+            pre = list(prefix); pre[pre.index("--name") + 1] = name + "-probe"  # the real container already owns `name`
+            ok, why_p, res = X.probe_sandbox(pre, [])
+            rec["sandbox_validation"].update({"probe_ok": ok, "probe": res, "probe_failures": why_p})
+            if not ok:
+                rec["execution_status"] = "runner_unavailable"
+                rec["note"] = "strict profile: sandbox probe failed (" + "; ".join(why_p)[:200] + "); nothing was executed"
+                return _write(rec, store, key)
         rec["sandbox"] = {"kind": "docker", "network": "none", "cap_drop": "ALL", "no_new_privileges": True, "read_only_root": True,
                           "source_mount": "ro", "env": "allowlist:HOME only", "argv": [c for c in cmd[: cmd.index("-v")]]}
         rec["started_at"] = _now()
         out = err = b""
-        try:
-            p = subprocess.run(cmd, capture_output=True, timeout=timeout)
-            out, err, rec["exit_status"] = p.stdout[:MAX_OUTPUT], p.stderr[:MAX_OUTPUT], p.returncode
-        except subprocess.TimeoutExpired as e:
-            rec["timed_out"] = True
+        qinfo: Dict = {}
+        rc, out, err, timed, truncated = X.run_bounded([cmd[0], "start", "-a", name], timeout, MAX_OUTPUT, watch_dir=scratch, watch_max_bytes=SCRATCH_QUOTA, info=qinfo)
+        rec["exit_status"], rec["timed_out"] = rc, timed
+        if qinfo.get("scratch_quota_exceeded"):
+            rec["scratch_quota_exceeded"] = True
+        if truncated:
+            rec["output_truncated"] = True
+        if timed:  # the docker client dying does not stop the container: kill it by name as well
             subprocess.run([sb.binary, "kill", name], capture_output=True, timeout=30)
-            out, err = (e.stdout or b"")[:MAX_OUTPUT], (e.stderr or b"")[:MAX_OUTPUT]
+        subprocess.run([sb.binary, "rm", "-f", name], capture_output=True, timeout=30)
         rec["completed_at"] = _now()
-        di = subprocess.run([sb.binary, "image", "inspect", "--format", "{{.Id}}", sb.image], capture_output=True, text=True, timeout=30)
-        rec["container_image_digest"] = di.stdout.strip() if di.returncode == 0 else ""
+        di = _inspect_image(sb, sb.image)
+        rec["container_image_digest"] = di[0] if di else ""
+        if profile == "strict" and (not di or di[0] != pin_id):
+            rec["container_image_pinned"] = False  # the image identity changed under the reference: do not vouch for it
         rec["runner_kind"] = "docker"
         rec["network_isolated"] = rec["filesystem_isolated"] = True
         rec["execution_status"] = "timed_out" if rec["timed_out"] else "completed"
         rec["observed_outcome"] = _observed(out, req.fingerprint)
+        exported, refused = X.safe_export(scratch, os.path.join(store, "artifacts", eid + ".files"), allow=X.EXPORT_ALLOW)
+        rec["sandbox_validation"]["export_refused"] = refused
+        for rel in exported:
+            fp = os.path.join(store, "artifacts", eid + ".files", rel)
+            rec["artifacts"].append({"path": f"artifacts/{eid}.files/{rel}", "sha256": sha256_file(fp), "bytes": os.path.getsize(fp)})
         for label, data in (("stdout", out), ("stderr", err)):
             rel = f"artifacts/{eid}.{label}"
             _write_file(os.path.join(store, rel), data)
@@ -602,6 +702,34 @@ def verify_evidence(evidence_id: str, store: str, repo: str, run_id: str, finger
             why.append("test file hash does not match the file in the repository")
     if rec["runner_kind"] != "docker" or not isinstance(rec["sandbox"], dict) or rec["sandbox"].get("kind") != "docker":
         why.append("the trusted sandbox runner did not execute this test")
+    prof = rec.get("execution_profile")
+    if prof not in ("sandboxed", "strict"):
+        why.append(f"execution profile {prof!r} does not allow confirmation")
+    if strict and prof != "strict":
+        why.append("strict policy requires the strict execution profile")
+    sv = rec.get("sandbox_validation") if isinstance(rec.get("sandbox_validation"), dict) else {}
+    if sv.get("lint"):
+        why.append("sandbox command line failed the lint: " + "; ".join(map(str, sv["lint"]))[:120])
+    if (strict or prof == "strict") and sv.get("probe_ok") is not True:
+        why.append("the sandbox probe did not confirm isolation")
+    if isinstance(rec.get("sandbox"), dict) and rec["sandbox"].get("argv"):
+        relint = X.lint_docker_argv(list(map(str, rec["sandbox"]["argv"])))
+        if relint:
+            why.append("recorded sandbox command fails the lint: " + "; ".join(relint)[:120])
+    elif rec["runner_kind"] == "docker":
+        why.append("recorded sandbox command is missing, so isolation cannot be re-checked")
+    if strict or prof == "strict":
+        eff = (sv.get("effective_config") if isinstance(sv.get("effective_config"), dict) else {})
+        pin = rec.get("pinned_digest")
+        ids = [rec.get("container_image_digest")] + [str(d).split("@")[-1] for d in (rec.get("container_image_repo_digests") or [])]
+        for m in X.effective_failures(eff, rec.get("container_image_digest") or "~"):
+            why.append("effective container configuration: " + m)
+        if rec.get("container_image_pinned") is not True or not isinstance(pin, str) or not _PIN_RE.match("x@" + pin) or pin not in ids:
+            why.append("strict policy: the image was not executed by an immutable digest that matches the recorded identity")
+        elif not _PIN_RE.match(str(rec.get("container_image_ref", ""))) or not str(rec.get("container_image_ref", "")).endswith(pin):
+            why.append("strict policy: the executed image reference is not the pinned digest")
+        if rec.get("scratch_quota_exceeded"):
+            why.append("the scratch quota was exceeded")
     if rec["execution_status"] != "completed":
         why.append(f"execution did not complete (status: {rec['execution_status']})")
     if rec["timed_out"]:

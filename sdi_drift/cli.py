@@ -179,7 +179,8 @@ def _main(argv: Optional[List[str]] = None) -> int:
     er.add_argument("--fingerprint", required=True, help="finding id from emit_findings output")
     er.add_argument("--test", required=True, help="repo-relative path of the proposed reproduction test")
     er.add_argument("--runner", default="python", choices=["python", "pytest", "unittest"])
-    er.add_argument("--image", default="python:3.12-slim")
+    er.add_argument("--image", default="python:3.12-slim", help="strict profile: must be name@sha256:<digest> or sha256:<image id>, already present locally and listed in --approved-image-digest")
+    er.add_argument("--approved-image-digest", action="append", default=[], help="operator-approved image digest (repeatable); strict never executes an unlisted image and never pulls")
     er.add_argument("--timeout", type=int, default=120)
     er.add_argument("--key-file", help="HMAC key file to sign the record (or SDI_EVIDENCE_KEY_FILE)")
     ve = sub.add_parser("verify-evidence", help="re-verify one evidence record; exit 0 only if every confirmation gate passes")
@@ -286,7 +287,8 @@ def _main(argv: Optional[List[str]] = None) -> int:
         from .sandbox import resolve
         try:
             rec = E.run_reproduction(E.Request(a.runner, a.test, a.fingerprint), a.repo, a.store, a.run_id,
-                                     sandbox=resolve("auto", image=a.image), timeout=a.timeout, key=E.load_key(a.key_file))
+                                     sandbox=resolve("auto", image=a.image), timeout=a.timeout, key=E.load_key(a.key_file),
+                                     approved_digests=a.approved_image_digest)
         except (PermissionError, OSError, ValueError) as e:
             print(f"sdi-drift: error: {e}", file=sys.stderr)
             return 2

@@ -21,6 +21,14 @@ CAND = {"file": "app/routes.py", "line": 42, "cwe": "CWE-862", "severity": "HIGH
 FP = EM.make_id(CAND["rule_id"], CAND["file"], f"{CAND['line']}:{CAND['title'][:40]}")
 
 
+# SYNTHETIC effective-config subset (shaped like `docker inspect` output) for fixture records; real daemon output is checked in RealDocker
+from sdi_drift import execprofile as _X
+EFFECTIVE_OK = _X.effective_subset({"Image": "sha256:" + "a" * 64, "Config": {"User": "1000:1000", "Env": ["HOME=/tmp"]},
+    "HostConfig": {"NetworkMode": "none", "ReadonlyRootfs": True, "Privileged": False, "CapDrop": ["ALL"], "SecurityOpt": ["no-new-privileges"],
+                   "Memory": 536870912, "NanoCpus": 10 ** 9, "PidsLimit": 128, "Binds": ["/s:/work:ro", "/x:/scratch:rw"], "Tmpfs": {"/tmp": "rw,size=64m"}},  # nosec B108
+    "Mounts": [{"Type": "bind", "Destination": "/work", "RW": False}, {"Type": "bind", "Destination": "/scratch", "RW": True}]})
+
+
 def git(repo, *a):
     subprocess.run(["git", "-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", *a], check=True, capture_output=True)
 
@@ -50,8 +58,11 @@ class Fx(unittest.TestCase):
         rec = {"schema": E.SCHEMA, "evidence_id": eid, "audit_run_id": RUN, "finding_fingerprint": FP, "repository": "repo",
                "commit_sha": E.git_head(self.repo), "source_tree_hash": E.tree_hash(self.repo), "test_file": "repro.py",
                "test_file_hash": E.sha256_file(os.path.join(self.repo, "repro.py")), "fixture_hashes": {},
-               "command": ["python", "repro.py"], "execution_policy": {}, "container_image": "img", "container_image_digest": "sha256:abc",
-               "sandbox": {"kind": "docker", "read_only_root": True, "network": "none"}, "started_at": "t0", "completed_at": "t1",
+               "command": ["python", "repro.py"], "execution_policy": {}, "container_image": "img", "container_image_digest": "sha256:" + "a" * 64, "container_image_pinned": True,
+               "container_image_ref": "sha256:" + "a" * 64, "pinned_digest": "sha256:" + "a" * 64, "container_image_repo_digests": [],
+               "sandbox": {"kind": "docker", "read_only_root": True, "network": "none",
+                           "argv": E._docker_argv(Sandbox(), "/s", ["python"], "n")[: E._docker_argv(Sandbox(), "/s", ["python"], "n").index("-v")]},
+               "execution_profile": "strict", "sandbox_validation": {"lint": [], "probe_ok": True, "probe": {}, "effective_config": EFFECTIVE_OK}, "started_at": "t0", "completed_at": "t1",
                "exit_status": 0, "timed_out": False, "expected_outcome": "boundary_violated", "observed_outcome": "boundary_violated",
                "stdout_hash": arts[0]["sha256"], "stderr_hash": arts[1]["sha256"], "artifacts": arts, "resource_limits": {},
                "network_isolated": True, "filesystem_isolated": True, "execution_status": "completed",
@@ -312,14 +323,46 @@ class Bindings(Fx):
 
 @unittest.skipIf(docker_works() is not None, "BLOCKER: Docker is not usable here (" + str(docker_works()) + "); real sandboxed reproduction NOT executed")
 class RealDocker(Fx):
+    @classmethod
+    def setUpClass(cls):
+        # the operator step the runner deliberately does not do for them: make the image available locally
+        from sdi_drift.sandbox import docker_works
+        if docker_works() is None:
+            subprocess.run(["docker", "pull", "-q", "python:3.12-slim"], capture_output=True, timeout=600)
+
+    def test_isolation_assumptions_hold_in_a_real_container(self):
+        """Independent check behind the B108 rationale: /tmp in the container is a tmpfs, the root is read-only, no network, no caps."""
+        from sdi_drift.sandbox import resolve, docker_works
+        if docker_works() is not None:
+            self.skipTest("Docker not available")
+        from sdi_drift import execprofile as X
+        sb = resolve("docker")
+        d = tempfile.mkdtemp()
+        cmd = E._docker_argv(sb, d, ["python", "-c", "pass"], "sdi-iso-" + os.urandom(3).hex())
+        prefix = cmd[:len(cmd) - 3]
+        ok, why, res = X.probe_sandbox(prefix, [])
+        self.assertTrue(ok, (why, res))
+        self.assertEqual(X.lint_docker_argv(cmd), [])
+
     def test_genuine_sandboxed_reproduction(self):
         open(os.path.join(self.repo, "repro.py"), "w").write(
             "import json\nprint('%s' + json.dumps({'fingerprint': '%s', 'outcome': 'boundary_violated'}))\n" % (E.OUTCOME_PREFIX, FP))
         git(self.repo, "add", "-A"); git(self.repo, "commit", "-qm", "repro")
         from sdi_drift.sandbox import resolve
-        rec = E.run_reproduction(E.Request("python", "repro.py", FP), self.repo, self.store, RUN, sandbox=resolve("docker"))
-        self.assertEqual(rec["execution_status"], "completed", rec)
-        self.assertTrue(self.verify(rec).ok, self.verify(rec).reasons)
+        # REAL daemon: execute by the image's immutable id (an operator-approved digest), never by tag
+        iid = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", "python:3.12-slim"], capture_output=True, text=True, timeout=60).stdout.strip()
+        self.assertTrue(iid.startswith("sha256:"), iid)
+        rec = E.run_reproduction(E.Request("python", "repro.py", FP), self.repo, self.store, RUN, sandbox=resolve("docker", image=iid), approved_digests=[iid])
+        self.assertEqual(rec["execution_status"], "completed", {k: rec.get(k) for k in ("note", "sandbox_validation", "container_image_pinned")})
+        self.assertTrue(rec["container_image_pinned"]); self.assertEqual(rec["container_image_digest"], iid)
+        self.assertEqual(rec["sandbox_validation"]["effective_failures"], [], rec["sandbox_validation"]["effective_config"])
+        self.assertTrue(self.verify(rec, strict=False).ok, self.verify(rec, strict=False).reasons)
+
+    def test_real_daemon_refuses_tag_in_strict_and_does_not_pull(self):
+        from sdi_drift.sandbox import resolve
+        rec = E.run_reproduction(E.Request("python", "repro.py", FP), self.repo, self.store, RUN, sandbox=resolve("docker", image="python:3.12-slim"), approved_digests=[])
+        self.assertEqual(rec["execution_status"], "runner_unavailable")
+        self.assertIn("digest", rec["note"])
 
 
 if __name__ == "__main__":

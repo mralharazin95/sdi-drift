@@ -6,7 +6,7 @@ Each stage ends with: changes, files, ADRs, test results, findings, limitations,
 |---|---|---|
 | 0 | Baseline, gap analysis, parity matrix | Done on branch `stage0-1-evidence-integrity` |
 | 1 | Trusted evidence: schema, controller, runner, verifier, fail-closed gate, 20 regression tests | Implemented on branch; review pending |
-| 2 | Execution profiles (source-only, sandboxed, strict), scratch dirs, artifact export checks | Not started |
+| 2 | Execution profiles (source-only, sandboxed, strict), scratch dirs, artifact export checks | Implemented on branch stage2-execution-profiles; real-container probe unexecuted (no Docker) |
 | 3 | Recon model, coverage ledger, playbooks, orchestration adapters, validation roles | Not started |
 | 4 | Standards registry with provenance, more scanner adapters, SARIF export | Not started |
 | 5 | Audit-derived drift, repair evidence levels, independent repair review | Not started |
