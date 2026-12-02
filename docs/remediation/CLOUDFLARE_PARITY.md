@@ -45,3 +45,6 @@ No parity claim. The controlled comparison has not been executed. Status per cap
 - Profiles quick/standard/deep, budget reserve and incomplete-scope reporting: present; follow-up cap per profile.
 - Safe execution, structured artifacts, reports: lifecycle.json and LIFECYCLE.md (sdi-lifecycle/2).
 Extras kept: evidence signing, repair gates, SDI drift measurement. All remain EXPERIMENTAL where unexecuted.
+
+## Update 2026-12-03 (second round)
+Still no parity claim; the controlled comparison is prepared (bench/METHODOLOGY.md, bench/harness.py) and NOT run. New since the last update: positive-assertion re-verification of repairs, authenticated repair provenance, decision-time evidence revalidation, a reproducible isolation reference with acceptance tests, and a scoring harness that separates scanner-only from agent results and shared capabilities from SDI-Drift extras (verified remediation, SDI drift, continuous regression). Capabilities still unexercised with a real agent: every AI-driven stage.

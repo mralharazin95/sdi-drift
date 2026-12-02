@@ -305,3 +305,14 @@ P1 CI evidence (all jobs green, https://github.com/mralharazin95/sdi-drift/actio
 | NEW-07 | VerifiedDoc freshness and revision binding | stage0-1 | VerifiedDocFreshness | FIXED - PENDING VERIFICATION. Trusted-controller limit unchanged |
 
 No NEW item is VERIFIED: CI on the new tips has not run (push needs authorization) and no independent review has occurred. P0 stays IMPLEMENTED - PARTIALLY VERIFIED, PENDING INDEPENDENT REVIEW; conditions 5, 6 and R-17 stay open and BLOCKED.
+
+## NEW-08..11 and R-17 (2026-12-03 round)
+| ID | Item | Branch | Tests | Status |
+|---|---|---|---|---|
+| NEW-08 | Positive security-assertion verification; typed outcomes and stable codes replace message-prefix matching | stage4 | test_lifecycle_positive (Positive) | FIXED - PENDING VERIFICATION. Reproduction tests must emit typed `SDI-ASSERT` markers; Docker-runner path not exercised for markers locally |
+| NEW-09 | Authenticated repair provenance: signed attestation (commits, trees, candidates, protected tests, scanners, test/mutation/fresh-checkout results, executor), MAC-chained ledger, replay registry | stage4 | test_lifecycle_positive (Provenance) | FIXED - PENDING VERIFICATION. Signer is the trusted executor; gate outcomes not reproducible from git are its authenticated statements |
+| NEW-10 | Freshness: 900 s upper bound only tightenable, decision-time revalidation, revocation list, truncated/unreadable tree attestations rejected | stage4 | test_lifecycle_positive (Freshness) | FIXED - PENDING VERIFICATION |
+| NEW-11 | Positive E2E lifecycle on a vulnerable fixture app with real behaviour, real git, real repair loop; scripted agent and simulated audit labelled; negative variants | stage4 | test_e2e_lifecycle | FIXED - PENDING VERIFICATION. Overall is `simulated` by design; records are local-executor records, not Docker-runner records |
+| R-17 | Isolated environment: local bubblewrap reference built and acceptance-tested with dummy credentials (16 tests); Docker/VM spec written, unexecuted | stage4 | test_r17_isolation | BLOCKED (open). Production environment, real-provider allow-list, cgroup/disk quotas, key custody, independent review outstanding |
+| BENCH | Scoring harness and methodology prepared; no benchmark run | stage4 | test_bench_harness | PREPARED, NO RESULTS. Cloudflare skill version not yet pinned |
+Conditions 5 and 6 stay open and BLOCKED. P0 stays IMPLEMENTED - PARTIALLY VERIFIED, PENDING INDEPENDENT REVIEW. Nothing above is VERIFIED.

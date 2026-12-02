@@ -1,0 +1,1 @@
+{"upstreams": {"provider": {"base": "https://MODEL-PROVIDER-HOST.example", "allow_private": false, "auth_header": "Authorization", "auth_prefix": "Bearer ", "secret_file": "/run/secrets/provider_key"}}}
