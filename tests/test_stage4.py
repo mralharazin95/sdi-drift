@@ -26,7 +26,7 @@ class Std(unittest.TestCase):
 
 class Assess(unittest.TestCase):
     def doc(self, **r):
-        return {"schema": "sdi-assessment/1", "standard": {"id": "asvs", "version": "4.0.3"}, "requirements": [dict(id="V1.1.1", **r)]}
+        return {"schema": "sdi-assessment/1", "standard": {"id": "owasp-asvs", "version": "4.0.3"}, "requirements": [dict(id="V1.1.1", **r)]}
 
     def test_cwe_or_scanner_never_passes(self):
         e = AS.validate_assessment(self.doc(status="assessed_with_evidence", evidence=[{"kind": "cwe_tag"}]))
@@ -37,7 +37,9 @@ class Assess(unittest.TestCase):
         self.assertTrue(AS.validate_assessment(self.doc(status="partially_assessed")))
         self.assertTrue(AS.validate_assessment(self.doc(status="not_applicable_with_justification")))
         self.assertTrue(AS.validate_assessment(self.doc(status="passed")))
-        self.assertEqual(AS.validate_assessment(self.doc(status="assessed_with_evidence", evidence=[{"kind": "test", "ref": "ev-1"}])), [])
+        # a reference that does not resolve to a verified evidence record is rejected, never trusted
+        self.assertTrue(AS.validate_assessment(self.doc(status="assessed_with_evidence", evidence=[{"kind": "evidence_record", "evidence_id": "ev-nope", "finding_id": "f"}])))
+        self.assertTrue(AS.validate_assessment(self.doc(status="assessed_with_evidence", evidence=[{"kind": "test", "ref": "ev-1"}])))
         self.assertEqual(AS.validate_assessment(self.doc(status="not_assessed")), [])
 
     def test_no_percentages(self):
@@ -100,3 +102,26 @@ class Sarif(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AssessmentBinding(unittest.TestCase):
+    def doc(self, std, req, **r):
+        return {"schema": "sdi-assessment/1", "standard": std, "requirements": [dict(id=req, **r)]}
+
+    def test_unknown_standard_version_and_requirement(self):
+        ok = {"id": "owasp-asvs", "version": "4.0.3"}
+        self.assertTrue(any("not in the standards registry" in e for e in AS.validate_assessment(self.doc({"id": "made-up", "version": "1"}, "X1", status="not_assessed"))))
+        self.assertTrue(any("not a registered version" in e for e in AS.validate_assessment(self.doc({"id": "owasp-asvs", "version": "9.9"}, "V1.1.1", status="not_assessed"))))
+        self.assertTrue(any("does not exist" in e for e in AS.validate_assessment(self.doc(ok, "V99.99.99", status="not_assessed"))))
+        self.assertEqual(AS.validate_assessment(self.doc(ok, "V1.1.1", status="not_assessed")), [])
+
+    def test_no_requirement_list_means_not_assessed_only(self):
+        e = AS.validate_assessment(self.doc({"id": "owasp-top10", "version": "2025"}, "A01", status="partially_assessed", limitations="x"))
+        self.assertTrue(any("only not_assessed" in x for x in e))
+
+    def test_fabricated_reference_rejected_with_store(self):
+        import tempfile
+        d = tempfile.mkdtemp()
+        e = AS.validate_assessment(self.doc({"id": "owasp-asvs", "version": "4.0.3"}, "V1.1.1", status="failed",
+                                            evidence=[{"kind": "evidence_record", "evidence_id": "ev-fake", "finding_id": "f1"}]), d, d, "run-1")
+        self.assertTrue(e)

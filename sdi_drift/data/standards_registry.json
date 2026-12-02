@@ -13,7 +13,10 @@
    "used_in_code": "CWE tagging (data/owasp2025.json), added in Stage 4",
    "license": "CC BY-SA 4.0 (verify upstream before redistributing text; this package stores only category names and CWE ids)",
    "mapping_method": "OWASP's own 'List of Mapped CWEs' per category",
-   "limitations": "Category tags classify weaknesses. They do not assess compliance. 2021 mapping is kept for backward compatibility (data/owasp2021.json)."
+   "limitations": "Category tags classify weaknesses. They do not assess compliance. 2021 mapping is kept for backward compatibility (data/owasp2021.json).",
+   "versions": [
+    "2025"
+   ]
   },
   {
    "id": "owasp-top10",
@@ -25,7 +28,10 @@
    "used_in_code": "CWE tagging (data/owasp2021.json); superseded by 2025, kept for continuity of existing reports",
    "license": "see above",
    "mapping_method": "OWASP's own CWE lists",
-   "limitations": "Superseded edition."
+   "limitations": "Superseded edition.",
+   "versions": [
+    "2021"
+   ]
   },
   {
    "id": "owasp-asvs",
@@ -36,7 +42,11 @@
    "used_in_code": "asvs.py reports coverage against 4.0.3 requirement data only. ASVS 5.0.0 requirement IDs are NOT mapped yet.",
    "license": "CC BY-SA 4.0 (verify upstream)",
    "mapping_method": "requirement-level status from assessments with evidence; no scanner-rule inference",
-   "limitations": "Migration to 5.0.0 is open work. Chapter and requirement numbering changed between 4.x and 5.0."
+   "limitations": "Migration to 5.0.0 is open work. Chapter and requirement numbering changed between 4.x and 5.0.",
+   "versions": [
+    "5.0.0",
+    "4.0.3"
+   ]
   },
   {
    "id": "owasp-api-top10",
@@ -47,7 +57,10 @@
    "used_in_code": "not mapped; playbooks reference the API domain only",
    "license": "CC BY-SA 4.0 (verify upstream)",
    "mapping_method": "none yet",
-   "limitations": "No CWE or requirement mapping is shipped. Seen as still the current edition on 2026-12-02 via owasp.org and a third-party summary."
+   "limitations": "No CWE or requirement mapping is shipped. Seen as still the current edition on 2026-12-02 via owasp.org and a third-party summary.",
+   "versions": [
+    "2023"
+   ]
   },
   {
    "id": "owasp-wstg",
@@ -58,7 +71,10 @@
    "used_in_code": "not mapped",
    "license": "CC BY-SA 4.0 (verify upstream)",
    "mapping_method": "none yet",
-   "limitations": "A newer stable release may exist; only the downloads page was checked."
+   "limitations": "A newer stable release may exist; only the downloads page was checked.",
+   "versions": [
+    "4.2"
+   ]
   },
   {
    "id": "owasp-llm-top10",
@@ -69,7 +85,10 @@
    "used_in_code": "not mapped; the llm-app and agent-tools playbooks are informed by the topic but make no mapping claim",
    "license": "CC BY-SA 4.0 (verify upstream)",
    "mapping_method": "none yet",
-   "limitations": "No tagging implemented."
+   "limitations": "No tagging implemented.",
+   "versions": [
+    "2025"
+   ]
   },
   {
    "id": "owasp-masvs",
@@ -80,7 +99,10 @@
    "used_in_code": "not mapped",
    "license": "CC BY-SA 4.0 (verify upstream)",
    "mapping_method": "none yet",
-   "limitations": "Applies only to mobile targets."
+   "limitations": "Applies only to mobile targets.",
+   "versions": [
+    "2.1.0"
+   ]
   },
   {
    "id": "cwe",
@@ -91,7 +113,10 @@
    "used_in_code": "data/cwe_top25_2025.json membership flag",
    "license": "MITRE CWE terms of use (https://cwe.mitre.org/about/termsofuse.html)",
    "mapping_method": "membership in the published list",
-   "limitations": "A CWE mapping does not establish OWASP or ASVS compliance."
+   "limitations": "A CWE mapping does not establish OWASP or ASVS compliance.",
+   "versions": [
+    "Top25-2025"
+   ]
   },
   {
    "id": "cvss",
@@ -102,7 +127,10 @@
    "used_in_code": "not computed. Findings carry a qualitative severity only; no CVSS score is calculated or claimed.",
    "license": "FIRST terms (see site)",
    "mapping_method": "none",
-   "limitations": "Severity here is a scanner or reviewer label, not a CVSS base score."
+   "limitations": "Severity here is a scanner or reviewer label, not a CVSS base score.",
+   "versions": [
+    "4.0"
+   ]
   },
   {
    "id": "nist-ssdf",
@@ -113,7 +141,11 @@
    "used_in_code": "not mapped",
    "license": "US government work",
    "mapping_method": "none yet",
-   "limitations": "Rev.1 was a draft when checked; its final status was not checked."
+   "limitations": "Rev.1 was a draft when checked; its final status was not checked.",
+   "versions": [
+    "1.1",
+    "1.2-ipd"
+   ]
   },
   {
    "id": "nist-ai-rmf",
@@ -124,7 +156,10 @@
    "used_in_code": "not mapped",
    "license": "US government work",
    "mapping_method": "none yet",
-   "limitations": "Not a vulnerability catalogue; no mapping is shipped."
+   "limitations": "Not a vulnerability catalogue; no mapping is shipped.",
+   "versions": [
+    "1.0"
+   ]
   },
   {
    "id": "sarif",
@@ -135,7 +170,10 @@
    "used_in_code": "import (sarif.py) and export (sarif_export.py)",
    "license": "OASIS IPR",
    "mapping_method": "findings to results; failed or missing tools to invocations with executionSuccessful false",
-   "limitations": "Export carries SDI verdicts as result properties; consumers that ignore properties may show needs_validation findings like confirmed ones."
+   "limitations": "Export carries SDI verdicts as result properties; consumers that ignore properties may show needs_validation findings like confirmed ones.",
+   "versions": [
+    "2.1.0"
+   ]
   },
   {
    "id": "slsa",
@@ -146,7 +184,10 @@
    "used_in_code": "not mapped; supply-chain playbook is independent",
    "license": "Community Specification License (see site)",
    "mapping_method": "none",
-   "limitations": "No SLSA level is assessed."
+   "limitations": "No SLSA level is assessed.",
+   "versions": [
+    "1.0"
+   ]
   }
  ]
 }

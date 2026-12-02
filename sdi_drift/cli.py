@@ -200,6 +200,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     st = sub.add_parser("standards", help="print the versioned standards registry (official URL, version, retrieval date, what the code maps)")
     ac = sub.add_parser("assess-check", help="validate a requirement assessment (sdi-assessment/1); no compliance percentages, scanner or CWE tags never count as passed")
     ac.add_argument("assessment")
+    ac.add_argument("--evidence-dir"); ac.add_argument("--run-id"); ac.add_argument("--repo", default="."); ac.add_argument("--key-file"); ac.add_argument("--strict", action="store_true")
     ap_ = sub.add_parser("audit-plan", help="plan an audit run: select playbooks from the architecture, apply the profile and budget gate. Plans only; launches no agents")
     ap_.add_argument("--repo", default=".")
     ap_.add_argument("--profile", default="standard", choices=["quick", "standard", "deep"])
@@ -353,7 +354,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         from . import assessment as AS
         with open(a.assessment, encoding="utf-8") as fh:
             doc = json.load(fh)
-        errs = AS.validate_assessment(doc)
+        from . import evidence as _E
+        errs = AS.validate_assessment(doc, a.evidence_dir, a.repo, a.run_id, _E.load_key(a.key_file), a.strict)
         if errs:
             print("invalid assessment:\n  " + "\n  ".join(errs[:30]), file=sys.stderr)
             return 2
