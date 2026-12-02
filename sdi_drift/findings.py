@@ -8,11 +8,14 @@ recorded reason). Scanner output alone never produces `confirmed`.
 """
 from __future__ import annotations
 
+import collections.abc
+import datetime
 import fnmatch
 import hashlib
 import json
 import os
 import re
+import time
 from dataclasses import dataclass, field, asdict
 from typing import Dict, List, Optional
 
@@ -212,8 +215,13 @@ def validate(doc: dict) -> List[str]:
             errs.append(f"{w}: line should be int")
         if f.get("verdict") == "rejected" and not f.get("triage_reason"):
             errs.append(f"{w}: rejected needs triage_reason")
-        if f.get("verdict") == "confirmed" and not (f.get("evidence") or {}).get("reproducing_test"):
-            errs.append(f"{w}: confirmed needs evidence.reproducing_test")
+        if f.get("verdict") == "confirmed":
+            ev = f.get("evidence") or {}
+            # Structural check only: the document cannot prove the execution happened. `emit_findings.py` runs the
+            # trusted verifier (sdi_drift.evidence) and is the only writer of evidence_status == "verified".
+            # A self-reported reproducing_test alone is legacy and is never accepted as confirmed.
+            if ev.get("evidence_status") != "verified" or not ev.get("evidence_id"):
+                errs.append(f"{w}: confirmed needs a verified evidence record (evidence.evidence_status == 'verified' and evidence.evidence_id); self-reported reproducing_test is legacy and not accepted")
     return errs
 
 
@@ -236,7 +244,172 @@ def compute_metrics(findings: List[NFinding], tool_order: List[str]) -> dict:
     return metrics
 
 
-def merge_docs(docs: List[dict]) -> dict:
+_MINT = object()                      # capability: only code in this module can mint a VerifiedDoc
+_PROC_SECRET = os.urandom(32)         # per-process; never written anywhere, so a MAC cannot be forged from a JSON file
+
+
+def _mac(blob: str) -> str:
+    import hmac, hashlib
+    return hmac.new(_PROC_SECRET, blob.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+class VerifiedDoc(collections.abc.Mapping):
+    """A findings document that `enforce_evidence` or `merge_docs` verified in this process.
+    Immutable and integrity-protected: the content is held as one canonical JSON string with a per-process HMAC; every read parses a fresh
+    copy, so nested findings cannot be edited in place; `trusted_view` recomputes the MAC on every use (mutation, a swapped string, a
+    hand-built subclass instance or a stale copy all fail it). Direct construction raises. Trust model: this protects against data that
+    arrives from files, other modules, callers that mutate or build lookalike objects. It does NOT protect against arbitrary Python
+    running inside this process (which can read `_PROC_SECRET` or call `_mint`); the controller process must be trusted."""
+    __slots__ = ("_blob", "_tag", "_at")
+
+    def __init__(self, *a, **k):
+        raise TypeError("VerifiedDoc cannot be constructed directly; it is returned by enforce_evidence or merge_docs")
+
+    @classmethod
+    def _mint(cls, doc: dict, token) -> "VerifiedDoc":
+        if token is not _MINT:
+            raise TypeError("VerifiedDoc cannot be constructed directly")
+        o = object.__new__(cls)
+        blob = json.dumps(doc, sort_keys=True, separators=(",", ":"))
+        object.__setattr__(o, "_blob", blob); object.__setattr__(o, "_tag", _mac(blob)); object.__setattr__(o, "_at", time.monotonic())
+        return o
+
+    def __setattr__(self, k, v):
+        raise AttributeError("VerifiedDoc is immutable")
+
+    __delattr__ = __setattr__
+
+    def _intact(self) -> bool:
+        import hmac
+        try:
+            b, t = object.__getattribute__(self, "_blob"), object.__getattribute__(self, "_tag")
+        except AttributeError:
+            return False
+        return isinstance(b, str) and isinstance(t, str) and hmac.compare_digest(_mac(b), t)
+
+    def to_dict(self) -> dict:
+        if not self._intact():
+            raise ValueError("verified document integrity check failed")
+        return json.loads(self._blob)
+
+    def __getitem__(self, k):
+        return self.to_dict()[k]
+
+    def __iter__(self):
+        return iter(self.to_dict())
+
+    def __len__(self):
+        return len(self.to_dict())
+
+    def age(self) -> float:
+        return time.monotonic() - self._at
+
+    def reverify(self, store=None, repo=".", run_id=None, strict=False, key=None, **kw):
+        """Stale verification state: verification attests the evidence store at one moment. Call this at any boundary after time passed,
+        or after the store may have changed; it re-runs `enforce_evidence` on the content and returns a new VerifiedDoc and report."""
+        return enforce_evidence(self.to_dict(), store, repo, run_id, strict, key, **kw)
+
+
+SENSITIVE_MAX_AGE = 900  # seconds: freshness policy for security-sensitive consumers (remediation, lifecycle, export of `confirmed`)
+
+
+def _downgrade(out: dict, note: str) -> dict:
+    for f in out.get("findings", []) if isinstance(out.get("findings", []), list) else []:
+        if isinstance(f, dict) and f.get("verdict") == "confirmed":
+            f["verdict"] = "needs_validation"
+            ev = f.setdefault("evidence", {}) if isinstance(f.get("evidence", {}), dict) else {}
+            ev["evidence_status"] = "unverified"
+            ev["validation_note"] = note
+    return out
+
+
+def _revision_problem(d: dict, repo: Optional[str], require_revision: bool) -> str:
+    """Why the document's source-revision binding does not hold for `repo` now ('' when it holds or is not required)."""
+    ver = d.get("_verification") if isinstance(d, dict) else None
+    if not repo and not require_revision:
+        return ""
+    if not repo:
+        return "a source revision is required but no repository was given at this boundary"
+    if not isinstance(ver, dict) or not ver.get("tree_hash"):
+        return "the document carries no source-revision binding (it was not verified against a repository)"
+    try:
+        now = tree_hash(os.path.realpath(repo))
+    except OSError:
+        return "the current source revision could not be computed"
+    if now != ver["tree_hash"]:
+        return "the source tree changed after verification (bound " + ver["tree_hash"][:12] + ", now " + now[:12] + ")"
+    return ""
+
+
+def trusted_view(doc, max_age=None, repo=None, require_revision=False) -> dict:
+    """Output/decision boundary for any consumer that re-emits findings. Always returns a fresh plain dict. A document that is not a
+    VerifiedDoc, fails its integrity check, is older than `max_age` seconds, or (when `repo` is given or `require_revision` is set) was
+    verified against a different source tree than `repo` now holds, has every `confirmed` entry shown as needs_validation. Integrity is not
+    currency: security-sensitive consumers pass `max_age=SENSITIVE_MAX_AGE` and `repo` (see `fresh_view`). Age is process-monotonic."""
+    import copy
+    if isinstance(doc, VerifiedDoc) and type(doc) is VerifiedDoc and doc._intact():
+        d = doc.to_dict()
+        if max_age is not None and doc.age() > max_age:
+            return _downgrade(d, f"verification is older than the freshness policy ({int(doc.age())}s > {max_age}s); re-verify before relying on it")
+        prob = _revision_problem(d, repo, require_revision)
+        if prob:
+            return _downgrade(d, "verification no longer applies: " + prob)
+        return d
+    if isinstance(doc, VerifiedDoc):
+        try:
+            doc = object.__getattribute__(doc, "_blob") and json.loads(object.__getattribute__(doc, "_blob"))
+        except Exception:
+            doc = {}
+    out = copy.deepcopy(dict(doc)) if isinstance(doc, collections.abc.Mapping) else {}
+    return _downgrade(out, "claimed confirmed in an unverified, stale or altered document; not re-verified at this boundary")
+
+
+def fresh_view(doc, repo: str) -> dict:
+    """The view a security-sensitive consumer should act on: intact, recent and verified against the current source tree."""
+    return trusted_view(doc, max_age=SENSITIVE_MAX_AGE, repo=repo, require_revision=True)
+
+
+def enforce_evidence(doc: dict, store=None, repo: str = ".", run_id=None, strict: bool = False, key=None, require_review: bool = False, register: bool = False):
+    """Security boundary for `confirmed`. `validate` only checks structure; this re-verifies every confirmed finding against the
+    trusted evidence store (recomputing hashes, binding to run, revision, finding id and replay). A confirmed finding that cannot be
+    verified here is downgraded to needs_validation with the reasons, never kept as confirmed. With no store configured, every
+    confirmed finding is downgraded (fail closed). Returns (new_doc, report) and does not mutate the input."""
+    import copy
+    out = copy.deepcopy(doc)
+    report = {"confirmed_in": 0, "verified": 0, "downgraded": []}
+    consumed: set = set()
+    for f in out.get("findings", []):
+        if f.get("verdict") != "confirmed":
+            continue
+        report["confirmed_in"] += 1
+        ev = f.setdefault("evidence", {})
+        reasons: List[str] = []
+        if not store or not run_id:
+            reasons.append("no trusted evidence store and run id were given at this boundary; self-reported status is never trusted")
+        else:
+            try:
+                from . import evidence as E
+                v = E.verify_evidence(ev.get("evidence_id", ""), store, repo, run_id, f.get("id", ""), strict=strict, key=key, consumed=consumed, require_review=require_review, register=register)
+                reasons = list(v.reasons)
+            except Exception as e:  # malformed record or unreadable store: controlled, fail closed
+                reasons = [f"evidence verification could not run ({type(e).__name__})"]
+        if reasons:
+            f["verdict"] = "needs_validation"
+            ev["evidence_status"] = "unverified"
+            ev["validation_note"] = "downgraded from confirmed at consumption boundary: " + "; ".join(reasons)[:500]
+            report["downgraded"].append({"id": f.get("id"), "reasons": reasons})
+        else:
+            report["verified"] += 1
+    try:  # bind the verification to the exact source tree and time it was checked against
+        rp = os.path.realpath(repo)
+        out["_verification"] = {"verified_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "repo": rp,
+                                "tree_hash": tree_hash(rp), "run_id": run_id or "", "strict": bool(strict), "require_review": bool(require_review)}
+    except OSError:
+        out.pop("_verification", None)
+    return VerifiedDoc._mint(out, _MINT), report
+
+
+def merge_docs(docs: List[dict], evidence: Optional[dict] = None) -> dict:
     """Merge findings documents (for example scanner output plus a manual-audit document) into one
     valid document: tools and findings concatenated (identical tool runs deduplicated), duplicates
     between tools re-corroborated, metrics and coverage gaps recomputed. Nothing is dropped."""
@@ -248,6 +421,9 @@ def merge_docs(docs: List[dict]) -> dict:
         errs = validate(d)
         if errs:
             raise ValueError("invalid input document: " + "; ".join(errs[:3]))
+    ev = evidence or {}
+    docs = [enforce_evidence(d, ev.get("store"), ev.get("repo", "."), ev.get("run_id"), ev.get("strict", False), ev.get("key"),
+                               bool(ev.get("require_review", False)), bool(ev.get("register", False)))[0] for d in docs]
     findings = [NFinding(**f) for d in docs for f in d["findings"]]
     corroborate(findings)
     tools: List[dict] = []
@@ -280,7 +456,7 @@ def merge_docs(docs: List[dict]) -> dict:
     errs = validate(doc)
     if errs:
         raise RuntimeError("internal error: merge produced an invalid document: " + "; ".join(errs[:3]))
-    return doc
+    return VerifiedDoc._mint(doc, _MINT)  # every input was passed through enforce_evidence above
 
 
 def to_snapshot(doc: dict, snapshot_id: str):

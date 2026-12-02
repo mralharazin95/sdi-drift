@@ -78,8 +78,12 @@ For each one, in a fresh pass with no loyalty to phase 2:
    reject the candidate and record exactly what defeats it.
 3. Try to construct the reproduction. If a container is available (Docker), write the
    smallest test that demonstrates the flaw and run it inside the container with no network.
-   Record the test and `reproduced_in: "container"`. That - and only that - makes a finding
-   `confirmed`.
+   Propose the test (a repo-relative path) and hand it to the trusted runner:
+   `sdi-drift evidence-run --repo . --store <dir outside the repo> --run-id <id> --fingerprint <finding id> --test <path>`.
+   The test must print one line, `SDI-EVIDENCE-OUTCOME {"fingerprint": "<id>", "outcome": "boundary_violated"}`,
+   only when it actually demonstrates the boundary violation. You never write the evidence record.
+   A finding becomes `confirmed` only when `emit_findings.py --evidence-dir ... --run-id ...` verifies the
+   record. Self-reported fields such as `reproduced_in` are ignored and the candidate stays `needs_validation`.
 4. If you cannot reproduce but the code reading still supports the candidate, keep it as
    `needs_validation` and say what is missing. Without a sandbox this is the ceiling: the
    finding is not rejected and not confirmed, it waits for someone to validate it.
@@ -117,8 +121,7 @@ sdi-drift merge sdi-drift-out/findings.json audit-findings.json --out merged-out
       "evidence": {
         "code_excerpt": "def export(order_id): ...",
         "reasoning": "order_id comes from the URL; no comparison with session user",
-        "reproducing_test": "python3 -m pytest repro/test_idor.py",
-        "reproduced_in": "container"
+        "evidence_id": "ev-... (written by the trusted runner, not by you)"
       },
       "verifier": {"verdict": "confirmed", "notes": "reproduced in python:3.12-slim container", "reject_reason": ""}
     }
@@ -126,7 +129,7 @@ sdi-drift merge sdi-drift-out/findings.json audit-findings.json --out merged-out
 }
 ```
 
-The emit script enforces the verdict rules (no `confirmed` without a container reproduction,
+The emit script enforces the verdict rules (no `confirmed` without verified runner evidence,
 no `rejected` without a reason) and downgrades honestly. The merged document then feeds:
 
 - drift: `sdi-drift run before.json after.json` tracks audit findings like scanner findings
