@@ -147,6 +147,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     f.add_argument("--sandbox-image", default="python:3.12-slim", help="container image for the sandbox")
     f.add_argument("--also-scan", action="append", default=[], help="second-opinion scanner command (repeatable, same {src}/{out} contract): the patch must clear the targeted findings under every scanner (differential gate)")
     f.add_argument("--no-revert-check", action="store_true", help="skip the mutation check (revert the patch; every security test must fail again)")
+    f.add_argument("--no-playbook-gate", action="store_true", help="skip the CWE playbook gate (reject known fake-fix shapes such as escaping instead of parameterizing)")
     f.add_argument("--pr-body", help="write a Markdown review bundle (evidence, residual risks, checklist) to this path; the tool never opens a PR")
     sc = sub.add_parser("scan", help="run the installed scanners (Semgrep, Bandit, gitleaks, OSV-Scanner, pip-audit, npm audit) and merge into findings.json")
     sc.add_argument("src", nargs="?", default=".")
@@ -193,7 +194,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                             config_files=a.config_file, noise_check=not a.no_noise_check, clean_verify=not a.no_clean_verify,
                             security_tests=a.security_test_cmd, security_test_files=a.security_test_file,
                             sandbox=a.sandbox, sandbox_image=a.sandbox_image, also_scan_cmds=a.also_scan,
-                            revert_check=not a.no_revert_check,
+                            revert_check=not a.no_revert_check, playbook_gate=not a.no_playbook_gate,
                             weights=Weights.from_json(a.weights) if a.weights else None)
             res = run_fix(cfg)
         except (RuntimeError, ValueError, OSError, subprocess.CalledProcessError) as e:

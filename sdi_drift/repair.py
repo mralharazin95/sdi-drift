@@ -24,6 +24,7 @@ from typing import Dict, List, Optional, Set
 from .core import Weights, noise, score
 from .sarif import Finding, Provenance, Snapshot, load_sarif
 from . import sandbox as sbx
+from .playbooks import for_cwe, forbidden_for
 
 SECRET_CWES = {"CWE-798", "CWE-259", "CWE-321", "CWE-312", "CWE-522", "CWE-256"}
 
@@ -98,6 +99,10 @@ def build_brief(targets: List[Finding], rejections: List[str], round_no: int) ->
             it["note"] = "Secret-class finding: details withheld. Remove the secret from source and load it from the environment."
         else:
             it["scanner_message"] = f.message
+        pb = for_cwe(f.cwe)
+        if pb:
+            it["fix_playbook"] = {"name": pb.name, "how": pb.fix, "test_hint": pb.test_hint,
+                                  "forbidden": [label for _, label in pb.forbidden]}
         items.append(it)
     return {
         "round": round_no,
@@ -142,7 +147,7 @@ def _numstat(wt: str) -> Dict[str, tuple]:
 
 
 def diff_gates(wt: str, head_before: str, allowed_files: Set[str], protect: List[str],
-               extra_allow: List[str], max_lines: int) -> List[str]:
+               extra_allow: List[str], max_lines: int, forbidden=None) -> List[str]:
     fails = []
     if git(["rev-parse", "HEAD"], wt).strip() != head_before:
         fails.append("agent changed git history (HEAD moved); only the tool commits")
@@ -174,6 +179,17 @@ def diff_gates(wt: str, head_before: str, allowed_files: Set[str], protect: List
     for line in diff.splitlines():
         if line.startswith("+") and not line.startswith("+++") and SUPPRESSION_RE.search(line):
             fails.append("suppression marker added: " + line[1:80].strip())
+            break
+    if forbidden:
+        for line in diff.splitlines():
+            if not (line.startswith("+") and not line.startswith("+++")):
+                continue
+            for pat, label in forbidden:
+                if pat.search(line):
+                    fails.append(f"forbidden pattern ({label}): {line[1:80].strip()}")
+                    break
+            else:
+                continue
             break
     return fails
 
@@ -252,6 +268,7 @@ class FixConfig:
     sandbox_image: str = "python:3.12-slim"
     also_scan_cmds: List[str] = field(default_factory=list)  # extra scanners that must agree (SARIF, same {src}/{out} contract)
     revert_check: bool = True
+    playbook_gate: bool = True  # reject patches that match a forbidden pattern of a targeted CWE's playbook
 
 
 def _extra_targets(base: Snapshot, targets: Dict[str, Finding]) -> Set[str]:
@@ -358,7 +375,8 @@ def fix(cfg: FixConfig) -> dict:
                 if rc_a != 0:
                     fails.append(f"agent exited with code {rc_a}: " + " ".join(log_a.strip().splitlines()[-2:])[:200])
                 allowed = {f.uri for f in targets.values()}
-                fails += diff_gates(wt, head_before, allowed, protect, cfg.allow, cfg.max_lines)
+                forbidden = forbidden_for({f.cwe for f in targets.values()}) if cfg.playbook_gate else None
+                fails += diff_gates(wt, head_before, allowed, protect, cfg.allow, cfg.max_lines, forbidden=forbidden)
                 diff = git(["diff", "HEAD"], wt)
                 diff_lines = sum(a + d for a, d in _numstat(wt).values())
                 new_scan = scan(cfg.scan_cmd, wt, os.path.join(tmp, f"r{rnd}.sarif"), cfg.timeout, cfg.pass_env, f"round{rnd}", cfg.config_files)
