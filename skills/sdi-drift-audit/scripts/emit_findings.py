@@ -100,7 +100,10 @@ def check_evidence(c, fingerprint, opts, consumed):
         from sdi_drift import evidence as ev_mod
     except Exception as e:
         return False, [f"evidence verifier unavailable ({type(e).__name__}); failing closed"]
-    key = ev_mod.load_key(opts.get("key_file"))
+    try:
+        key = ev_mod.load_key(opts.get("key_file"))
+    except PermissionError as e:
+        return False, [f"evidence key refused: {e}"]
     eid = (c.get("evidence") or {}).get("evidence_id", "")
     v = ev_mod.verify_evidence(eid, opts["evidence_dir"], opts.get("repo") or ".", opts["run_id"], fingerprint,
                                strict=opts["strict"], key=key, consumed=consumed)

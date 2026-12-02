@@ -105,8 +105,21 @@ def load_key(path: Optional[str] = None) -> Optional[bytes]:
     path = path or os.environ.get("SDI_EVIDENCE_KEY_FILE")
     if not path:
         return None
-    with open(path, "rb") as fh:
-        k = fh.read().strip()
+    # R-key: a signing key that others can read or replace is not a trust anchor. Refuse symlinks, non-regular files, group/other
+    # access and files owned by someone else (root may read any key).
+    try:
+        st = os.lstat(path)
+    except OSError as e:
+        raise PermissionError(f"evidence key file is not readable: {e.strerror}")
+    if not stat.S_ISREG(st.st_mode):
+        raise PermissionError("evidence key file must be a regular file, not a symlink or special file")
+    if st.st_mode & 0o077:
+        raise PermissionError("evidence key file must not be accessible to group or others (chmod 600)")
+    if hasattr(os, "getuid") and os.getuid() != 0 and st.st_uid != os.getuid():
+        raise PermissionError("evidence key file must be owned by the current user")
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    with os.fdopen(fd, "rb") as fh:
+        k = fh.read(4096).strip()
     return k if len(k) >= 16 else None
 
 
@@ -316,7 +329,18 @@ def approval_path(store: str, test_file_hash: str, fingerprint: str) -> str:
     return os.path.join(store, "approvals", hashlib.sha256((test_file_hash + "|" + fingerprint).encode()).hexdigest()[:40] + ".json")
 
 
-def _bind_invocation(run_metadata: str, invocation_id: str, discovered_invocation_id: str) -> Dict:
+def sign_run_metadata(path: str, key: bytes) -> None:
+    """Called by the trusted orchestrator after it writes its invocation log: adds an HMAC so the log is an authenticated record."""
+    with open(path, encoding="utf-8") as fh:
+        meta = json.load(fh)
+    meta.pop("signature", None)
+    meta["signature"] = sign(meta, key)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(meta, fh, indent=2, sort_keys=True)
+
+
+def _bind_invocation(run_metadata: str, invocation_id: str, discovered_invocation_id: str, key: Optional[bytes] = None,
+                     fingerprint: str = "", test_file_hash: str = "") -> Dict:
     """R-07: bind the reviewer identity to a real orchestrator invocation record. The approval is accepted only if `invocation_id` is a
     successful, non-simulated invocation in the run log, is not the discoverer's invocation, and is a validator/verifier role. The log
     is a plain file the orchestrator wrote: this stops a typed-in reviewer name, it does not stop someone who can rewrite the log."""
@@ -325,6 +349,8 @@ def _bind_invocation(run_metadata: str, invocation_id: str, discovered_invocatio
             meta = json.load(fh)
     except (OSError, ValueError):
         raise PermissionError("run metadata is unreadable")
+    if not key or not hmac.compare_digest(str(meta.get("signature", "")), sign(meta, key)):
+        raise PermissionError("run metadata is not an authenticated orchestrator record (missing or invalid signature)")
     inv = {str(e.get("invocation_id")): e for e in (meta.get("invocations") or []) if isinstance(e, dict) and e.get("invocation_id")}
     e = inv.get(invocation_id)
     if not invocation_id or e is None:
@@ -335,7 +361,10 @@ def _bind_invocation(run_metadata: str, invocation_id: str, discovered_invocatio
         raise PermissionError("the invocation was not a validator/verifier/critic role")
     if invocation_id == discovered_invocation_id or (discovered_invocation_id and discovered_invocation_id not in inv):
         raise PermissionError("the reviewer invocation must differ from the discoverer's and the latter must be in the run log")
-    return {"reviewer_invocation": {"invocation_id": invocation_id, "role": e.get("role"), "adapter": e.get("adapter"), "model": e.get("model"),
+    subj = e.get("subject") or {}
+    if not fingerprint or subj.get("fingerprint") != fingerprint or not test_file_hash or subj.get("test_file_hash") != test_file_hash:
+        raise PermissionError("the reviewer invocation is not bound to this finding fingerprint and this exact test file")
+    return {"reviewer_invocation": {"invocation_id": invocation_id, "subject": {"fingerprint": fingerprint, "test_file_hash": test_file_hash}, "role": e.get("role"), "adapter": e.get("adapter"), "model": e.get("model"),
             "output_sha256": e.get("output_sha256")}, "run_metadata_sha256": sha256_file(run_metadata)}
 
 
@@ -349,10 +378,10 @@ def create_approval(store: str, key: bytes, repo: str, run_id: str, fingerprint:
     bad = validate_request(Request("python", test_file, fingerprint), os.path.realpath(repo))
     if bad:
         raise PermissionError("; ".join(bad))
+    th = sha256_file(os.path.join(repo, test_file))
     binding = {}
     if run_metadata:
-        binding = _bind_invocation(run_metadata, invocation_id, discovered_invocation_id)
-    th = sha256_file(os.path.join(repo, test_file))
+        binding = _bind_invocation(run_metadata, invocation_id, discovered_invocation_id, key, fingerprint, th)
     rec = {"schema": APPROVAL_SCHEMA, **binding, "audit_run_id": run_id, "finding_fingerprint": fingerprint, "test_file": test_file,
            "test_file_hash": th, "commit_sha": git_head(os.path.realpath(repo)), "reviewer_id": reviewer_id, "discovered_by": discovered_by,
            "invocation_id": invocation_id, "approved_at": _now()}
@@ -362,7 +391,7 @@ def create_approval(store: str, key: bytes, repo: str, run_id: str, fingerprint:
     return rec
 
 
-def check_approval(store_real: str, rec: Dict, fingerprint: str, run_id: str, key: Optional[bytes]) -> List[str]:
+def check_approval(store_real: str, rec: Dict, fingerprint: str, run_id: str, key: Optional[bytes], strict_provenance: bool = False) -> List[str]:
     why: List[str] = []
     if not key:
         return ["a reviewed-assertion check needs the evidence key"]
@@ -384,6 +413,95 @@ def check_approval(store_real: str, rec: Dict, fingerprint: str, run_id: str, ke
             why.append(f"review approval does not match the evidence ({k})")
     if not str(a.get("reviewer_id", "")).strip() or a.get("reviewer_id") == a.get("discovered_by"):
         why.append("review approval has no independent reviewer identity")
+    if strict_provenance:
+        ri = a.get("reviewer_invocation")
+        if not isinstance(ri, dict) or not a.get("run_metadata_sha256"):
+            why.append("strict policy: review approval is not bound to an authenticated orchestrator invocation")
+        elif (ri.get("subject") or {}).get("fingerprint") != fingerprint or (ri.get("subject") or {}).get("test_file_hash") != rec.get("test_file_hash"):
+            why.append("review approval invocation is bound to a different finding or test")
+    return why
+
+
+# ---------------------------------------------------------------- assessment bindings
+# A signed evidence record says "this test showed a boundary violation for this finding". It does not say which standard
+# requirement that concerns. A separate, signed binding record names the standard, version, requirement, scope, expected outcome and
+# assessment, and pins the evidence record by the digest of its exact bytes. The evidence record is never modified. The only relation
+# this tool can establish is "violates": no evidence type here proves that a requirement was satisfied, so "satisfies" is refused.
+BINDING_SCHEMA = "sdi-assessment-binding/1"
+RELATIONS_SUPPORTED = ("violates",)
+_BIND_FIELDS = ("standard_id", "standard_version", "requirement_id", "scope", "expected_outcome", "relation", "assessment_id")
+
+
+def evidence_digest(store_real: str, evidence_id: str) -> str:
+    return sha256_file(os.path.join(store_real, evidence_id + ".json"))
+
+
+def binding_path(store: str, binding_id: str) -> str:
+    return os.path.join(store, "bindings", binding_id + ".json")
+
+
+def create_binding(store: str, key: bytes, evidence_id: str, run_id: str, **fields) -> Dict:
+    if not key:
+        raise PermissionError("assessment bindings must be signed: configure an evidence key")
+    if not isinstance(evidence_id, str) or not evidence_id.startswith("ev-") or not all(c.isalnum() or c == "-" for c in evidence_id):
+        raise PermissionError("evidence id is malformed")
+    for k in _BIND_FIELDS:
+        if not isinstance(fields.get(k), str) or not fields[k].strip():
+            raise PermissionError(f"{k} is required")
+    if fields["relation"] not in RELATIONS_SUPPORTED:
+        raise PermissionError("only relation 'violates' can be bound: verified evidence here shows a boundary violation and never proves that a requirement was satisfied")
+    store_real = os.path.realpath(store)
+    ep = os.path.join(store_real, evidence_id + ".json")
+    if os.path.islink(ep) or not os.path.isfile(ep):
+        raise PermissionError("evidence record not found in the trusted store")
+    with open(ep, encoding="utf-8") as fh:
+        er = json.load(fh)
+    if er.get("audit_run_id") != run_id:
+        raise PermissionError("evidence belongs to a different audit run")
+    rec = {"schema": BINDING_SCHEMA, "binding_id": "bind-" + os.urandom(8).hex(), "evidence_id": evidence_id, "evidence_digest": evidence_digest(store_real, evidence_id),
+           "audit_run_id": run_id, "finding_fingerprint": er.get("finding_fingerprint"), "observed_outcome": er.get("observed_outcome"),
+           **{k: fields[k] for k in _BIND_FIELDS}, "created_at": _now()}
+    rec["signature"] = sign(rec, key)
+    os.makedirs(os.path.join(store_real, "bindings"), mode=0o755, exist_ok=True)
+    _write_file(binding_path(store_real, rec["binding_id"]), json.dumps(rec, indent=2, sort_keys=True).encode())
+    return rec
+
+
+def check_binding(store: str, binding_id: str, evidence_id: str, run_id: str, key: Optional[bytes], expect: Dict) -> List[str]:
+    """Reject missing, unsigned, altered, mismatched, unrelated or replayed bindings. `expect` holds the values the consumer derives
+    itself from the assessment being checked (never from the reference): every _BIND_FIELDS entry."""
+    if not key:
+        return ["an assessment binding needs the evidence key"]
+    if not isinstance(binding_id, str) or not binding_id.startswith("bind-") or not all(c.isalnum() or c == "-" for c in binding_id):
+        return ["binding id is missing or malformed"]
+    store_real = os.path.realpath(store)
+    p = binding_path(store_real, binding_id)
+    if os.path.islink(p) or not os.path.isfile(p):
+        return ["no signed assessment binding exists for this reference"]
+    try:
+        with open(p, encoding="utf-8") as fh:
+            b = json.load(fh)
+    except (OSError, ValueError):
+        return ["assessment binding is not valid JSON"]
+    if not isinstance(b, dict) or b.get("schema") != BINDING_SCHEMA or b.get("binding_id") != binding_id:
+        return ["assessment binding has an unsupported schema or id"]
+    if not hmac.compare_digest(str(b.get("signature", "")), sign(b, key)):
+        return ["assessment binding signature does not verify"]
+    why: List[str] = []
+    if b.get("evidence_id") != evidence_id:
+        why.append("binding names a different evidence record")
+    if b.get("audit_run_id") != run_id:
+        why.append("binding belongs to a different audit run")
+    try:
+        if b.get("evidence_digest") != evidence_digest(store_real, evidence_id):
+            why.append("evidence record changed since it was bound")
+    except OSError:
+        why.append("evidence record could not be read")
+    for k in _BIND_FIELDS:
+        if b.get(k) != expect.get(k):
+            why.append(f"binding does not match the assessment ({k})")
+    if b.get("relation") not in RELATIONS_SUPPORTED:
+        why.append("binding relation is not supported")
     return why
 
 
@@ -428,6 +546,9 @@ def verify_evidence(evidence_id: str, store: str, repo: str, run_id: str, finger
     Nothing in the finding or candidate JSON is trusted: the record, hashes and artifacts are recomputed."""
     why: List[str] = []
     v = Verdict(False, why, str(evidence_id))
+    if strict:
+        # R-06/R-08: strict is the policy switch. It cannot be combined with a weaker review or evidence-use policy.
+        require_review = register = True
     if not isinstance(evidence_id, str) or not evidence_id.startswith("ev-") or not all(c.isalnum() or c == "-" for c in evidence_id):
         why.append("evidence id is missing or malformed")
         return v
@@ -535,7 +656,7 @@ def verify_evidence(evidence_id: str, store: str, repo: str, run_id: str, finger
     elif strict or key:
         why.append("a signed evidence record is required (strict policy or a configured key) and this one is unsigned")
     if require_review:
-        why.extend(check_approval(store_real, rec, fingerprint, run_id, key))
+        why.extend(check_approval(store_real, rec, fingerprint, run_id, key, strict_provenance=strict))
     if consumed is not None:
         if evidence_id in consumed:
             why.append("evidence record was already used for another finding (replay)")
