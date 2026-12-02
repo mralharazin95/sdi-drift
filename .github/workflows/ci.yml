@@ -26,17 +26,34 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap openssl
       - name: Namespaces must really work on this runner
         run: bwrap --unshare-all --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --proc /proc --dev /dev /usr/bin/true
-      - name: Mandatory isolation, proxy, TLS, registry and E2E tests
-        shell: bash
+      - name: Mandatory isolation, proxy, TLS, budget, registry and E2E tests (gate rejects failures, skips, crashes and too few tests)
+        run: bash r17/ci_gate.sh 70 /tmp/iso.log -- python3 -m unittest tests.test_r17_isolation tests.test_r17_proxy tests.test_r17_budget tests.test_replay_registry tests.test_e2e_lifecycle -v
+  gate-selftest:
+    # Proves in CI that the gate itself works: each step below PASSES only if the gate REJECTED the deliberately bad run (failure, error, skip, too few tests) with the expected exit code
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: clean run is accepted
+        run: bash r17/ci_gate.sh 2 /tmp/g1.log -- python3 -m unittest tests.gate_fixtures.gate_pass -v
+      - name: intentional failure is rejected
         run: |
-          set +e -u -o pipefail
-          python3 -m unittest tests.test_r17_isolation tests.test_r17_proxy tests.test_replay_registry tests.test_e2e_lifecycle -v > /tmp/iso.log 2>&1
-          rc=$?
-          cat /tmp/iso.log
-          if [ "$rc" -ne 0 ]; then echo "::error::mandatory tests failed (exit $rc)"; exit "$rc"; fi
-          if grep -Eiq "\.\.\. skipped|skipped=" /tmp/iso.log; then echo "::error::mandatory tests were skipped"; exit 1; fi
-          n=$(sed -n 's/^Ran \([0-9]*\) tests.*/\1/p' /tmp/iso.log); echo "executed=$n"
-          if [ "${n:-0}" -lt 50 ]; then echo "::error::too few tests executed ($n)"; exit 1; fi
+          set +e; bash r17/ci_gate.sh 1 /tmp/g2.log -- python3 -m unittest tests.gate_fixtures.gate_fail -v; rc=$?
+          echo "gate exit=$rc"; [ "$rc" -eq 1 ]
+      - name: intentional error is rejected
+        run: |
+          set +e; bash r17/ci_gate.sh 1 /tmp/g3.log -- python3 -m unittest tests.gate_fixtures.gate_error -v; rc=$?
+          echo "gate exit=$rc"; [ "$rc" -ne 0 ]
+      - name: intentional skip is rejected although unittest itself exits 0
+        run: |
+          set +e; bash r17/ci_gate.sh 1 /tmp/g4.log -- python3 -m unittest tests.gate_fixtures.gate_skip -v; rc=$?
+          echo "gate exit=$rc"; [ "$rc" -eq 91 ]
+      - name: too few tests is rejected
+        run: |
+          set +e; bash r17/ci_gate.sh 3 /tmp/g5.log -- python3 -m unittest tests.gate_fixtures.gate_pass -v; rc=$?
+          echo "gate exit=$rc"; [ "$rc" -eq 92 ]
   dogfood:
     # the tool's own code is scanned with Bandit; medium and high findings fail the build
     runs-on: ubuntu-latest

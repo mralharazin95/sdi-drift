@@ -15,6 +15,8 @@ from urllib.parse import urlsplit
 DEFAULT_LIMITS = {"max_request_bytes": 1 << 20, "max_response_bytes": 8 << 20, "connect_timeout": 10, "read_timeout": 30, "max_concurrent": 4,
                   "rate_per_minute": 60, "max_total_requests": 500, "max_total_request_bytes": 32 << 20, "max_total_response_bytes": 128 << 20,
                   "max_total_seconds": 3600}
+# Optional, REQUIRED as a group when any upstream has a "meter": provider-aware token and money enforcement (NEW-16).
+METER_LIMITS = ("max_total_tokens", "max_total_usd", "max_invocations", "max_tokens_per_call")
 DROP = {"authorization", "host", "cookie", "proxy-authorization", "connection", "keep-alive", "transfer-encoding", "content-length", "x-api-key", "te", "upgrade"}
 
 
@@ -23,9 +25,13 @@ def load_policy(path):
     pol = json.load(open(path))
     limits = dict(DEFAULT_LIMITS)
     for k, v in (pol.get("limits") or {}).items():
-        if k not in DEFAULT_LIMITS or not isinstance(v, (int, float)) or isinstance(v, bool) or v <= 0:
+        if (k not in DEFAULT_LIMITS and k not in METER_LIMITS and k != "state_file") or (k == "state_file") or not isinstance(v, (int, float)) or isinstance(v, bool) or v <= 0:
             raise ValueError("bad limit " + str(k))
         limits[k] = v
+    sf = pol.get("state_file")
+    if sf is not None and not isinstance(sf, str):
+        raise ValueError("bad state_file")
+    limits["state_file"] = sf
     ups = {}
     for name, u in pol["upstreams"].items():
         sp = urlsplit(u["base"])
@@ -40,8 +46,28 @@ def load_policy(path):
             raise ValueError("path_allow is required for " + name)   # no implicit allow-all
         ups[name] = {"scheme": sp.scheme, "host": sp.hostname, "port": sp.port or (443 if sp.scheme == "https" else 80), "prefix": sp.path.rstrip("/"),
                      "allow_private": bool(u.get("allow_private")), "auth_header": u.get("auth_header", "Authorization"), "secret": secret,
-                     "auth_prefix": u.get("auth_prefix", "Bearer "), "methods": methods, "paths": paths, "ca_file": u.get("ca_file")}
+                     "auth_prefix": u.get("auth_prefix", "Bearer "), "methods": methods, "paths": paths, "ca_file": u.get("ca_file"), "meter": _load_meter(name, u.get("meter"))}
+    if any(u["meter"] for u in ups.values()) and not all(limits.get(k) for k in METER_LIMITS):
+        raise ValueError("metered upstream requires limits: " + ", ".join(METER_LIMITS))
     return ups, limits
+
+
+def _load_meter(name, m):
+    """meter = {"provider": "anthropic"|"openai", "models": {"<id>": {"input_per_mtok": usd, "output_per_mtok": usd}}, "cost_multiplier": 1.0,
+    "bytes_per_token_floor": 2}. Prices are the OPERATOR's numbers (never defaulted here). Every POST to a metered upstream is metered."""
+    if m is None:
+        return None
+    if m.get("provider") not in ("anthropic", "openai") or not isinstance(m.get("models"), dict) or not m["models"]:
+        raise ValueError("bad meter for " + name)
+    for mid, pr in m["models"].items():
+        for k in ("input_per_mtok", "output_per_mtok"):
+            if not isinstance(pr.get(k), (int, float)) or isinstance(pr.get(k), bool) or pr[k] <= 0:
+                raise ValueError("bad price for %s/%s" % (name, mid))
+    mult = m.get("cost_multiplier", 1.0)
+    bpt = m.get("bytes_per_token_floor", 2)
+    if not isinstance(mult, (int, float)) or mult < 1 or not isinstance(bpt, (int, float)) or bpt <= 0:
+        raise ValueError("bad meter parameters for " + name)
+    return {"provider": m["provider"], "models": m["models"], "mult": float(mult), "bpt": float(bpt)}
 
 
 def resolve_ok(host, port, allow_private):
@@ -90,20 +116,50 @@ def tls_context(ca_file=None):
 
 
 class Budget:
-    """Shared, thread-safe consumption accounting. Everything fails closed; an exhausted budget stays exhausted."""
+    """Shared, thread-safe consumption accounting. Everything fails closed; an exhausted budget stays exhausted.
+    NEW-15: bytes, tokens, dollars and invocations are RESERVED atomically before a request is forwarded (reservations count against the totals while in
+    flight), then reconciled with what actually happened. Parallel requests therefore cannot jointly overshoot a budget. Optional state_file persists the
+    committed totals (atomic rename) so a proxy restart does not reset them; a corrupt state file refuses to start."""
 
     def __init__(self, lim, clock=time.monotonic):
         self.lim, self.clock, self.t0, self.lock = lim, clock, clock(), threading.Lock()
-        self.reqs = self.rq = self.rs = 0
+        self.reqs = self.rq = self.rs = self.tokens = self.inv = 0
+        self.usd = 0.0
+        self.r_rq = self.r_rs = self.r_tok = 0
+        self.r_usd = 0.0
         self.stamps = collections.deque()
         self.sem = threading.BoundedSemaphore(int(lim["max_concurrent"]))
+        self.state_file = lim.get("state_file")
+        if self.state_file and os.path.lexists(self.state_file):
+            st = json.load(open(self.state_file))                       # ValueError/OSError propagate: refuse to start on a corrupt budget state
+            ok = isinstance(st, dict) and all(isinstance(st.get(k), (int, float)) and not isinstance(st.get(k), bool) and st[k] >= 0
+                                              for k in ("reqs", "rq", "rs", "tokens", "inv", "usd", "elapsed"))
+            if not ok:
+                raise ValueError("corrupt budget state")
+            self.reqs, self.rq, self.rs, self.tokens, self.inv, self.usd = (int(st["reqs"]), int(st["rq"]), int(st["rs"]), int(st["tokens"]),
+                                                                           int(st["inv"]), float(st["usd"]))
+            self.t0 = clock() - float(st["elapsed"])
+
+    def _persist(self):
+        if not self.state_file:
+            return
+        tmp = self.state_file + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({"reqs": self.reqs, "rq": self.rq, "rs": self.rs, "tokens": self.tokens, "inv": self.inv, "usd": round(self.usd, 8),
+                       "elapsed": self.clock() - self.t0}, f); f.flush(); os.fsync(f.fileno())
+        os.replace(tmp, self.state_file)
+
+    def _exhausted(self, now, count_reqs=True):
+        L = self.lim
+        return (now - self.t0 > L["max_total_seconds"] or (count_reqs and self.reqs >= L["max_total_requests"]) or self.rq >= L["max_total_request_bytes"]
+                or self.rs >= L["max_total_response_bytes"] or (L.get("max_total_tokens") and self.tokens >= L["max_total_tokens"])
+                or (L.get("max_total_usd") and self.usd >= L["max_total_usd"]) or (L.get("max_invocations") and self.inv >= L["max_invocations"]))
 
     def admit(self):
         """Returns None when admitted (caller must call release()), else an HTTP status."""
         with self.lock:
             now = self.clock()
-            if now - self.t0 > self.lim["max_total_seconds"] or self.reqs >= self.lim["max_total_requests"] \
-                    or self.rq >= self.lim["max_total_request_bytes"] or self.rs >= self.lim["max_total_response_bytes"]:
+            if self._exhausted(now):
                 return 429
             while self.stamps and now - self.stamps[0] >= 60:
                 self.stamps.popleft()
@@ -117,17 +173,113 @@ class Budget:
     def release(self):
         self.sem.release()
 
-    def room_request(self, n):
+    def reserve(self, req_bytes, resp_bytes, tokens=0, usd=0.0, invocation=False):
+        """Atomically reserve against EVERY budget or none. Returns a reservation dict (granted resp_bytes may be smaller than asked) or None."""
+        L = self.lim
         with self.lock:
-            return self.rq + n <= self.lim["max_total_request_bytes"]
+            if self._exhausted(self.clock(), count_reqs=False):   # the request count was already charged by admit()
+                return None
+            resp = min(resp_bytes, L["max_total_response_bytes"] - self.rs - self.r_rs)
+            if resp <= 0 or self.rq + self.r_rq + req_bytes > L["max_total_request_bytes"]:
+                return None
+            if invocation and L.get("max_invocations") and self.inv + 1 > L["max_invocations"]:
+                return None
+            if L.get("max_total_tokens") and self.tokens + self.r_tok + tokens > L["max_total_tokens"]:
+                return None
+            if L.get("max_total_usd") and self.usd + self.r_usd + usd > L["max_total_usd"] + 1e-12:
+                return None
+            self.r_rq += req_bytes; self.r_rs += resp; self.r_tok += tokens; self.r_usd += usd
+            if invocation:
+                self.inv += 1
+            return {"rq": req_bytes, "rs": resp, "tok": tokens, "usd": usd}
 
-    def add(self, req=0, resp=0):
+    def settle(self, res, req_bytes, resp_bytes, tokens=0, usd=0.0):
+        """Replace the reservation by what really happened (never less than reality for bytes; tokens/usd as reported or the full reservation)."""
         with self.lock:
-            self.rq += req; self.rs += resp
+            self.r_rq -= res["rq"]; self.r_rs -= res["rs"]; self.r_tok -= res["tok"]; self.r_usd -= res["usd"]
+            self.rq += req_bytes; self.rs += resp_bytes; self.tokens += tokens; self.usd += usd
+            self._persist()
 
-    def room_response(self):
-        with self.lock:
-            return max(0, min(self.lim["max_response_bytes"], self.lim["max_total_response_bytes"] - self.rs))
+
+class UsageMeter:
+    """Extracts provider-reported token usage from a response (JSON body or SSE stream). Returns None when usage cannot be established: the caller then
+    charges the FULL reservation (fail closed)."""
+
+    def __init__(self, provider, stream, cap=8 << 20):
+        self.provider, self.stream, self.cap = provider, stream, cap
+        self.buf = b""
+        self.inp = self.out = None
+
+    def feed(self, chunk):
+        if not self.stream:
+            if len(self.buf) < self.cap:
+                self.buf += chunk[: self.cap - len(self.buf)]
+            return
+        self.buf += chunk
+        while b"\n" in self.buf:
+            line, self.buf = self.buf.split(b"\n", 1)
+            if line.startswith(b"data:") and len(line) < (1 << 20):
+                try:
+                    self._take(json.loads(line[5:].strip()))
+                except ValueError:
+                    pass
+        if len(self.buf) > (1 << 20):
+            self.buf = b""
+
+    def _take(self, d):
+        if not isinstance(d, dict):
+            return
+        if self.provider == "anthropic":
+            u = d.get("usage") or (d.get("message") or {}).get("usage") if d.get("type") in ("message_start", "message_delta") else None
+            if isinstance(u, dict):
+                i = sum(u.get(k, 0) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens") if isinstance(u.get(k), int))
+                if any(isinstance(u.get(k), int) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")):
+                    self.inp = max(self.inp or 0, i)
+                if isinstance(u.get("output_tokens"), int):
+                    self.out = max(self.out or 0, u["output_tokens"])
+        else:
+            u = d.get("usage")
+            if isinstance(u, dict) and isinstance(u.get("prompt_tokens"), int) and isinstance(u.get("completion_tokens"), int):
+                self.inp, self.out = u["prompt_tokens"], u["completion_tokens"]
+
+    def result(self):
+        if not self.stream:
+            try:
+                self._take_json(json.loads(self.buf.decode("utf-8")))
+            except (ValueError, UnicodeError):
+                return None
+        return (self.inp, self.out) if self.inp is not None and self.out is not None else None
+
+    def _take_json(self, d):
+        if isinstance(d, dict):
+            u = d.get("usage")
+            if isinstance(u, dict):
+                if self.provider == "anthropic":
+                    self._take({"type": "message_start", "usage": u})
+                    if isinstance(u.get("output_tokens"), int):
+                        self.out = u["output_tokens"]
+                else:
+                    self._take(d)
+
+
+def meter_request(meter, body, lim):
+    """Pre-flight for a metered POST. Returns (status, info): status None when acceptable; info has model, stream, tokens, usd (the reservation)."""
+    if not body:
+        return 400, None
+    try:
+        doc = json.loads(body.decode("utf-8"))
+    except (ValueError, UnicodeError):
+        return 400, None
+    if not isinstance(doc, dict) or doc.get("model") not in meter["models"]:
+        return 403, None                                                     # the agent cannot switch to a model that is not priced in the policy
+    keys = ("max_tokens",) if meter["provider"] == "anthropic" else ("max_tokens", "max_completion_tokens", "max_output_tokens")
+    mt = next((doc[k] for k in keys if k in doc), None)
+    if not isinstance(mt, int) or isinstance(mt, bool) or mt < 1 or mt > lim["max_tokens_per_call"]:
+        return 403, None                                                     # an explicit, bounded output cap is mandatory on every call
+    inp = int(len(body) / meter["bpt"]) + 1                                  # ESTIMATE of prompt tokens (conservative); true usage is reconciled afterwards
+    pr = meter["models"][doc["model"]]
+    usd = (inp * pr["input_per_mtok"] + mt * pr["output_per_mtok"]) / 1e6 * meter["mult"]
+    return None, {"model": doc["model"], "stream": doc.get("stream") is True, "tokens": inp + mt, "usd": usd, "pr": pr}
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -187,12 +339,43 @@ class Handler(http.server.BaseHTTPRequestHandler):
             n = int(cl)
         else:
             return self._deny(400, name)                       # negative, signed, hex, whitespace, huge: rejected
-        if n > lim["max_request_bytes"] or not bud.room_request(n):
+        if n > lim["max_request_bytes"]:
             return self._deny(413, name)
         body = self.rfile.read(n) if n else None
         if n and (body is None or len(body) != n):
             return self._deny(400, name)
-        bud.add(req=n)
+        info = None
+        if up["meter"] and self.command not in ("GET", "HEAD", "OPTIONS"):
+            st, info = meter_request(up["meter"], body or b"", lim)
+            if st:
+                return self._deny(st, name)
+        res = bud.reserve(n, lim["max_response_bytes"], info["tokens"] if info else 0, info["usd"] if info else 0.0, invocation=bool(info))
+        if res is None:
+            return self._deny(429, name)
+        self._res, self._info, self._nreq, self._sent, self._um, self._ok = res, info, n, 0, None, None   # None = nothing reached the provider: not billed
+        try:
+            self._forward(name, up, rest, body, res, info)
+        finally:
+            self._settle(up)
+
+    def _settle(self, up):
+        """NEW-15/16 reconciliation. Unknown or unparseable usage on a billed-looking response is charged at the FULL reservation."""
+        res, info, bud = self._res, self._info, self.server.budget
+        tok, usd = 0, 0.0
+        if info:
+            use = self._um.result() if self._um is not None else None
+            if self._ok and use is not None:
+                pr = info["pr"]
+                tok = use[0] + use[1]
+                usd = (use[0] * pr["input_per_mtok"] + use[1] * pr["output_per_mtok"]) / 1e6 * up["meter"]["mult"]
+            elif self._ok is None:                                  # complete non-2xx answer: not billed
+                tok, usd = 0, 0.0
+            else:
+                tok, usd = res["tok"], res["usd"]
+        bud.settle(res, self._nreq, self._sent, tok, usd)
+
+    def _forward(self, name, up, rest, body, res, info):
+        lim, bud = self.server.limits, self.server.budget
         sa = None
         try:
             sa = resolve_ok(up["host"], up["port"], up["allow_private"])
@@ -204,9 +387,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if up["secret"]:
             hdrs[up["auth_header"]] = up["auth_prefix"] + up["secret"]   # the agent's own credential-looking headers were dropped above
         hdrs["Host"] = up["host"]
-        room = bud.room_response()
-        if room <= 0:
-            return self._deny(429, name)
+        room = res["rs"]
         conn = None
         try:
             if up["scheme"] == "https":
@@ -214,6 +395,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             else:
                 conn = PinnedHTTPConnection(sa[0], up["host"], up["port"], lim["read_timeout"], lim["connect_timeout"])
             conn.request(self.command, up["prefix"] + rest, body=body, headers=hdrs)
+            self._ok = False                                                      # the request left: from here on, uncertain usage is billed in full
             r = conn.getresponse()
             ucl = r.getheader("Content-Length")
             if ucl is not None and ucl.isdigit() and int(ucl) > room:
@@ -226,15 +408,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_header("Content-Type", ct)
             self.end_headers()
             sent = 0
+            self._ok = True if 200 <= r.status < 300 else None   # a complete non-2xx answer is not billed
+            if info:
+                self._um = UsageMeter(up["meter"]["provider"], info["stream"], room)
             if self.command != "HEAD" and not 300 <= r.status < 400:
                 while True:                                                       # streamed in chunks (SSE-compatible), hard-capped
                     chunk = r.read1(8192) if hasattr(r, "read1") else r.read(8192)
                     if not chunk:
                         break
                     if sent + len(chunk) > room:
+                        self._ok = False                                          # cut short: usage unknown, charge the full reservation
                         break                                                     # over budget: cut the stream, never forward the excess
-                    self.wfile.write(chunk); self.wfile.flush(); sent += len(chunk)
-            bud.add(resp=sent)
+                    self.wfile.write(chunk); self.wfile.flush(); sent += len(chunk); self._sent = sent
+                    if self._um is not None:
+                        self._um.feed(chunk)
+            self._sent = sent
             self._log(name, r.status, sent)
         except ssl.SSLError:
             return self._deny(502, name)
