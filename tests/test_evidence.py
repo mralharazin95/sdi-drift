@@ -387,6 +387,24 @@ class SemanticEvidence(Fx):
         E.create_approval(self.store, self.KEY, self.repo, RUN, FP, "repro.py", "reviewer-2", "hunter-1", "inv-9")
         self.assertTrue(self.verify(r, strict=True, key=self.KEY, require_review=True).ok)
 
+    def _meta(self, invs):
+        p = os.path.join(self.store, "run-metadata.json")
+        json.dump({"invocations": invs}, open(p, "w"))
+        return p
+
+    def test_reviewer_bound_to_real_invocation(self):
+        good = {"invocation_id": "inv-v", "role": "validator:x", "ok": True, "simulated": False, "adapter": "a", "model": "m"}
+        hunt = {"invocation_id": "inv-h", "role": "hunter:x", "ok": True, "simulated": False}
+        m = self._meta([good, hunt])
+        a = E.create_approval(self.store, self.KEY, self.repo, RUN, FP, "repro.py", "r", "h", "inv-v", m, "inv-h")
+        self.assertEqual(a["reviewer_invocation"]["invocation_id"], "inv-v")
+        for inv, disc, extra in (("inv-nope", "inv-h", {}), ("inv-h", "inv-h", {}), ("inv-v", "inv-missing", {}),
+                                 ("inv-s", "inv-h", {"invocation_id": "inv-s", "role": "validator:x", "ok": True, "simulated": True}),
+                                 ("inv-f", "inv-h", {"invocation_id": "inv-f", "role": "validator:x", "ok": False})):
+            m = self._meta([good, hunt] + ([extra] if extra else []))
+            with self.assertRaises(PermissionError, msg=inv):
+                E.create_approval(self.store, self.KEY, self.repo, RUN, FP, "repro.py", "r", "h", inv, m, disc)
+
     def test_self_approval_refused(self):
         with self.assertRaises(PermissionError):
             E.create_approval(self.store, self.KEY, self.repo, RUN, FP, "repro.py", "same", "same")

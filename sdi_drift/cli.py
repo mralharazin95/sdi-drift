@@ -186,6 +186,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ve.add_argument("--require-review", action="store_true", help="also require a signed approval of the exact test by an independent reviewer")
     at = sub.add_parser("approve-test", help="trusted command: sign a review approval for one reproduction test (reviewer must differ from the discoverer)")
     at.add_argument("--store", required=True); at.add_argument("--repo", default="."); at.add_argument("--run-id", required=True)
+    at.add_argument("--run-metadata", default="", help="run-metadata.json: bind the reviewer to a real validator invocation in the orchestrator log")
+    at.add_argument("--discovered-invocation-id", default="")
     at.add_argument("--fingerprint", required=True); at.add_argument("--test", required=True); at.add_argument("--reviewer-id", required=True)
     at.add_argument("--discovered-by", required=True); at.add_argument("--invocation-id", default=""); at.add_argument("--key-file", required=True)
     rc = sub.add_parser("recon", help="static reconnaissance: write architecture.json and architecture.md (heuristic; trust boundaries are left for a reviewer)")
@@ -393,7 +395,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     if a.mode == "approve-test":
         from . import evidence as E
         try:
-            E.create_approval(a.store, E.load_key(a.key_file), a.repo, a.run_id, a.fingerprint, a.test, a.reviewer_id, a.discovered_by, a.invocation_id)
+            E.create_approval(a.store, E.load_key(a.key_file), a.repo, a.run_id, a.fingerprint, a.test, a.reviewer_id, a.discovered_by, a.invocation_id,
+                             a.run_metadata or "", a.discovered_invocation_id or "")
         except (PermissionError, OSError) as e:
             print(f"sdi-drift: refused: {e}", file=sys.stderr)
             return 3
