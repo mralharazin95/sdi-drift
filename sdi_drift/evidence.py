@@ -361,6 +361,8 @@ def _bind_invocation(run_metadata: str, invocation_id: str, discovered_invocatio
         raise PermissionError("the invocation was not a validator/verifier/critic role")
     if invocation_id == discovered_invocation_id or (discovered_invocation_id and discovered_invocation_id not in inv):
         raise PermissionError("the reviewer invocation must differ from the discoverer's and the latter must be in the run log")
+    if e.get("review_verdict") != "approve":
+        raise PermissionError("the reviewer invocation did not approve (review_verdict must be 'approve')")
     subj = e.get("subject") or {}
     if not fingerprint or subj.get("fingerprint") != fingerprint or not test_file_hash or subj.get("test_file_hash") != test_file_hash:
         raise PermissionError("the reviewer invocation is not bound to this finding fingerprint and this exact test file")
