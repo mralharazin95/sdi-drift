@@ -1,0 +1,588 @@
+{
+ "schema": "sdi-hunting-playbooks/1",
+ "note": "Original SDI-Drift hunting playbooks. CWE lists are weakness classifications, not compliance claims. Selected by repository signals, never all launched blindly.",
+ "playbooks": [
+  {
+   "id": "web-app",
+   "title": "Web Application Security",
+   "signals": [
+    "html-templates",
+    "web-framework",
+    "http-routes"
+   ],
+   "attack_classes": [
+    "injection",
+    "xss",
+    "csrf",
+    "ssrf",
+    "open-redirect",
+    "file-upload"
+   ],
+   "cwes": [
+    79,
+    89,
+    352,
+    918,
+    601,
+    434
+   ],
+   "questions": [
+    "Which request fields reach a template, query, shell or file path without a fixed encoder or parameter binding?",
+    "Are state-changing routes protected against cross-site request forgery for cookie-authenticated users?",
+    "Which server-side fetches take a URL or host from user input, and is the destination restricted?",
+    "How are uploaded files named, stored, typed and served?"
+   ]
+  },
+  {
+   "id": "api",
+   "title": "API Security",
+   "signals": [
+    "http-routes",
+    "openapi",
+    "graphql"
+   ],
+   "attack_classes": [
+    "mass-assignment",
+    "excessive-data-exposure",
+    "broken-object-auth",
+    "rate-limit-gaps"
+   ],
+   "cwes": [
+    639,
+    915,
+    213,
+    770
+   ],
+   "questions": [
+    "Does each handler that takes an object ID check that the caller may access that object?",
+    "Which response fields are returned that the caller should not see?",
+    "Which request body fields are copied straight onto a model?",
+    "Are expensive or sensitive operations rate limited per principal?"
+   ]
+  },
+  {
+   "id": "authn-session",
+   "title": "Authentication and Session Security",
+   "signals": [
+    "auth-code",
+    "sessions",
+    "jwt",
+    "oauth"
+   ],
+   "attack_classes": [
+    "credential-stuffing",
+    "session-fixation",
+    "token-validation",
+    "password-reset"
+   ],
+   "cwes": [
+    287,
+    384,
+    347,
+    640
+   ],
+   "questions": [
+    "Where are tokens verified, and are signature, algorithm, expiry, audience and issuer all checked?",
+    "Is the session ID rotated at login and invalidated at logout and password change?",
+    "Can a reset or invite token be guessed, reused or sent to an attacker-chosen address?",
+    "What happens on repeated failed logins?"
+   ]
+  },
+  {
+   "id": "authz",
+   "title": "Authorization and Access Control",
+   "signals": [
+    "auth-code",
+    "roles",
+    "http-routes"
+   ],
+   "attack_classes": [
+    "idor",
+    "privilege-escalation",
+    "missing-function-check",
+    "confused-deputy"
+   ],
+   "cwes": [
+    862,
+    863,
+    639,
+    269
+   ],
+   "questions": [
+    "For every entry point, where is the permission decision made, and can a route skip it?",
+    "Can a lower-privileged user reach an admin-only function by changing a path, method or parameter?",
+    "Do background jobs and internal calls run with the caller's rights or a broader service identity?",
+    "Is the check done on the object, or only on the type of user?"
+   ]
+  },
+  {
+   "id": "business-logic",
+   "title": "Business Logic Security",
+   "signals": [
+    "payments",
+    "workflows",
+    "state-machine"
+   ],
+   "attack_classes": [
+    "workflow-bypass",
+    "race-condition",
+    "abuse-of-feature",
+    "limit-bypass"
+   ],
+   "cwes": [
+    840,
+    362,
+    799
+   ],
+   "questions": [
+    "Which steps must happen in order, and can a request skip or repeat one?",
+    "Which actions check a balance, quota or stock and then act later, so two parallel requests both pass?",
+    "What does the feature allow when used at scale or by a hostile user?"
+   ]
+  },
+  {
+   "id": "multi-tenant",
+   "title": "Data Isolation and Multi-Tenant Security",
+   "signals": [
+    "tenants",
+    "orm",
+    "cache"
+   ],
+   "attack_classes": [
+    "cross-tenant-read",
+    "cache-poisoning",
+    "shared-resource-leak"
+   ],
+   "cwes": [
+    639,
+    200,
+    668
+   ],
+   "questions": [
+    "Is the tenant ID taken from the verified session or from the request?",
+    "Do queries, caches, queues, search indexes and file paths all include the tenant?",
+    "Can one tenant's data appear in another tenant's logs, exports or error messages?"
+   ]
+  },
+  {
+   "id": "cloud-iam",
+   "title": "Cloud Security and IAM",
+   "signals": [
+    "cloud-config",
+    "iam-policy"
+   ],
+   "attack_classes": [
+    "overbroad-role",
+    "public-resource",
+    "metadata-service-access"
+   ],
+   "cwes": [
+    732,
+    284,
+    200
+   ],
+   "questions": [
+    "Which identities can assume which roles, and are wildcards used for actions or resources?",
+    "Which storage, queue or database resources are reachable from the internet?",
+    "Can a workload reach the instance metadata service with a request an attacker can influence?"
+   ]
+  },
+  {
+   "id": "iac",
+   "title": "Infrastructure as Code",
+   "signals": [
+    "terraform",
+    "cloudformation",
+    "ansible",
+    "helm"
+   ],
+   "attack_classes": [
+    "insecure-default",
+    "secret-in-state",
+    "drift-from-policy"
+   ],
+   "cwes": [
+    16,
+    798,
+    1188
+   ],
+   "questions": [
+    "Which resources are created with public access, no encryption or no logging?",
+    "Do templates or state files contain secrets?",
+    "Are modules and providers pinned to reviewed versions?"
+   ]
+  },
+  {
+   "id": "containers-k8s",
+   "title": "Container and Kubernetes Security",
+   "signals": [
+    "dockerfile",
+    "kubernetes",
+    "compose"
+   ],
+   "attack_classes": [
+    "privileged-container",
+    "host-mount",
+    "weak-pod-security",
+    "image-trust"
+   ],
+   "cwes": [
+    250,
+    269,
+    732
+   ],
+   "questions": [
+    "Does any workload run as root, privileged, with host namespaces or a host path mount?",
+    "Are service account tokens mounted where not needed, and what can they do?",
+    "Are base images pinned by digest and rebuilt on a schedule?"
+   ]
+  },
+  {
+   "id": "supply-chain",
+   "title": "Software Supply Chain Security",
+   "signals": [
+    "ci-workflows",
+    "build-scripts",
+    "lockfiles"
+   ],
+   "attack_classes": [
+    "untrusted-ci-input",
+    "unpinned-action",
+    "artifact-tampering",
+    "install-scripts"
+   ],
+   "cwes": [
+    829,
+    494,
+    1357
+   ],
+   "questions": [
+    "Which CI steps run with secrets or write permission on input from pull requests or issues?",
+    "Are third-party actions and build tools pinned to a commit or digest?",
+    "Can a release artifact be produced or replaced without review?"
+   ]
+  },
+  {
+   "id": "dependencies",
+   "title": "Dependency and Package Security",
+   "signals": [
+    "manifests",
+    "lockfiles"
+   ],
+   "attack_classes": [
+    "known-vulnerable-version",
+    "typosquat",
+    "abandoned-package",
+    "confusion"
+   ],
+   "cwes": [
+    1104,
+    937,
+    1395
+   ],
+   "questions": [
+    "Which dependencies have known advisories, and is the vulnerable code actually reachable?",
+    "Does an internal package name also exist on a public registry?",
+    "Are lockfiles committed and honored at install time?"
+   ]
+  },
+  {
+   "id": "secrets",
+   "title": "Secrets and Credential Management",
+   "signals": [
+    "config-files",
+    "env-files",
+    "source"
+   ],
+   "attack_classes": [
+    "hardcoded-secret",
+    "secret-in-log",
+    "long-lived-credential"
+   ],
+   "cwes": [
+    798,
+    532,
+    522
+   ],
+   "questions": [
+    "Which files and history contain credentials or keys?",
+    "Do logs, errors or crash reports include tokens or passwords?",
+    "Can a leaked credential be rotated, and how long does it live?"
+   ]
+  },
+  {
+   "id": "crypto",
+   "title": "Cryptographic Implementation Review",
+   "signals": [
+    "crypto-code"
+   ],
+   "attack_classes": [
+    "weak-algorithm",
+    "bad-randomness",
+    "key-reuse",
+    "timing-leak"
+   ],
+   "cwes": [
+    327,
+    330,
+    321,
+    208
+   ],
+   "questions": [
+    "Which algorithms, modes and key sizes are used, and for what purpose?",
+    "Are security tokens made with a cryptographic random source?",
+    "Are secrets compared in constant time and keys separated by purpose?"
+   ]
+  },
+  {
+   "id": "llm-app",
+   "title": "AI and LLM Application Security",
+   "signals": [
+    "llm-calls",
+    "prompts",
+    "rag"
+   ],
+   "attack_classes": [
+    "prompt-injection",
+    "insecure-output-handling",
+    "data-leak-via-context",
+    "model-supply-chain"
+   ],
+   "cwes": [
+    77,
+    94,
+    200
+   ],
+   "questions": [
+    "Which untrusted text (documents, web pages, user input) reaches a model prompt?",
+    "What does the application do with model output: render it, execute it, or pass it to a tool?",
+    "Whose data can be retrieved into the context for whose request?"
+   ]
+  },
+  {
+   "id": "agent-tools",
+   "title": "AI Agent and Tool Security",
+   "signals": [
+    "agents",
+    "tool-calls",
+    "mcp"
+   ],
+   "attack_classes": [
+    "excessive-agency",
+    "tool-injection",
+    "credential-exposure-to-agent",
+    "unbounded-actions"
+   ],
+   "cwes": [
+    269,
+    285,
+    77
+   ],
+   "questions": [
+    "What can each tool do, and with whose credentials?",
+    "Can content the agent reads cause it to call a tool the user did not ask for?",
+    "Which actions need human approval, and is that enforced in code rather than in a prompt?"
+   ]
+  },
+  {
+   "id": "client-side",
+   "title": "Client-Side and Browser Security",
+   "signals": [
+    "frontend",
+    "browser-extension"
+   ],
+   "attack_classes": [
+    "dom-xss",
+    "postmessage-trust",
+    "token-in-storage",
+    "csp-gaps"
+   ],
+   "cwes": [
+    79,
+    346,
+    922
+   ],
+   "questions": [
+    "Which DOM sinks receive data from URLs, storage or messages?",
+    "Does the code check message origin before acting on cross-window messages?",
+    "Where are tokens stored and can script read them?"
+   ]
+  },
+  {
+   "id": "memory-safety",
+   "title": "Memory Safety and Native Binary Security",
+   "signals": [
+    "c-cpp",
+    "rust-unsafe",
+    "ffi"
+   ],
+   "attack_classes": [
+    "buffer-overflow",
+    "use-after-free",
+    "integer-overflow",
+    "format-string"
+   ],
+   "cwes": [
+    119,
+    416,
+    190,
+    134
+   ],
+   "questions": [
+    "Where is attacker-controlled length or index used for a copy or allocation?",
+    "Which ownership and lifetime assumptions cross an FFI or unsafe boundary?",
+    "Are integer sizes checked before arithmetic used for allocation?"
+   ]
+  },
+  {
+   "id": "network-protocol",
+   "title": "Network and Protocol Security",
+   "signals": [
+    "sockets",
+    "tls",
+    "parsers"
+   ],
+   "attack_classes": [
+    "parser-differential",
+    "tls-misconfiguration",
+    "request-smuggling",
+    "dns-rebinding"
+   ],
+   "cwes": [
+    295,
+    444,
+    350
+   ],
+   "questions": [
+    "Is certificate and hostname verification ever disabled?",
+    "Do two components parse the same message differently?",
+    "Are binary or text protocol parsers bounded in size and depth?"
+   ]
+  },
+  {
+   "id": "rpc-messaging",
+   "title": "RPC and Messaging Security",
+   "signals": [
+    "grpc",
+    "queues",
+    "websocket"
+   ],
+   "attack_classes": [
+    "unauthenticated-consumer",
+    "message-replay",
+    "deserialization",
+    "topic-confusion"
+   ],
+   "cwes": [
+    306,
+    502,
+    294
+   ],
+   "questions": [
+    "Is every consumer and producer authenticated and authorized per topic or method?",
+    "Can a message be replayed or reordered to repeat an action?",
+    "What is deserialized from messages, and into which types?"
+   ]
+  },
+  {
+   "id": "desktop-mobile",
+   "title": "Mobile and Desktop Application Security",
+   "signals": [
+    "mobile-app",
+    "electron",
+    "local-ipc"
+   ],
+   "attack_classes": [
+    "insecure-storage",
+    "deep-link-abuse",
+    "local-ipc-trust",
+    "update-integrity"
+   ],
+   "cwes": [
+    312,
+    926,
+    494
+   ],
+   "questions": [
+    "What is stored on the device without encryption?",
+    "Which deep links or custom URL handlers trigger sensitive actions?",
+    "Is the update channel signed and verified?"
+   ]
+  },
+  {
+   "id": "availability",
+   "title": "Resource Exhaustion and Availability",
+   "signals": [
+    "http-routes",
+    "parsers",
+    "queues"
+   ],
+   "attack_classes": [
+    "unbounded-input",
+    "algorithmic-complexity",
+    "amplification",
+    "lock-contention"
+   ],
+   "cwes": [
+    400,
+    770,
+    1333
+   ],
+   "questions": [
+    "Which inputs have no size, depth, count or time limit?",
+    "Is there a regex or algorithm with worst-case blowup on attacker input?",
+    "Can one small request cause large work or many outbound requests?"
+   ]
+  },
+  {
+   "id": "data-lifecycle",
+   "title": "Data Lifecycle, Backup, and Recovery Security",
+   "signals": [
+    "storage",
+    "backups",
+    "retention"
+   ],
+   "attack_classes": [
+    "retention-failure",
+    "backup-exposure",
+    "deletion-gap",
+    "restore-integrity"
+   ],
+   "cwes": [
+    212,
+    530,
+    404
+   ],
+   "questions": [
+    "Where do copies of sensitive data live (backups, exports, logs, analytics)?",
+    "When a user or tenant is deleted, which copies remain?",
+    "Are backups encrypted, access controlled and restore-tested?"
+   ]
+  },
+  {
+   "id": "financial",
+   "title": "Financial and Transactional Business Logic",
+   "signals": [
+    "payments",
+    "ledger",
+    "billing"
+   ],
+   "attack_classes": [
+    "double-spend",
+    "rounding-abuse",
+    "price-tampering",
+    "refund-abuse"
+   ],
+   "cwes": [
+    840,
+    682,
+    367
+   ],
+   "questions": [
+    "Are amounts, currencies and prices computed server-side from trusted data?",
+    "Are payment and ledger updates atomic and idempotent?",
+    "Can refunds, credits or coupons be applied more than once or after the fact?"
+   ]
+  }
+ ]
+}

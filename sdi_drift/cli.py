@@ -206,6 +206,18 @@ def _main(argv: Optional[List[str]] = None) -> int:
     at.add_argument("--discovered-invocation-id", default="")
     at.add_argument("--fingerprint", required=True); at.add_argument("--test", required=True); at.add_argument("--reviewer-id", required=True)
     at.add_argument("--discovered-by", required=True); at.add_argument("--invocation-id", default=""); at.add_argument("--key-file", required=True)
+    rc = sub.add_parser("recon", help="static reconnaissance: write architecture.json and architecture.md (heuristic; trust boundaries are left for a reviewer)")
+    rc.add_argument("--repo", default=".")
+    rc.add_argument("--out", default="sdi-drift-out")
+    lv = sub.add_parser("coverage", help="validate a coverage ledger (sdi-coverage-ledger/1); exit 0 only when the file is valid. Prints the run status (complete/incomplete)")
+    lv.add_argument("ledger")
+    lv.add_argument("--repo", help="check reviewed paths exist inside this repo")
+    lv.add_argument("--architecture", help="architecture.json: also report source paths no unit examined")
+    ap_ = sub.add_parser("audit-plan", help="plan an audit run: select playbooks from the architecture, apply the profile and budget gate. Plans only; launches no agents")
+    ap_.add_argument("--repo", default=".")
+    ap_.add_argument("--profile", default="standard", choices=["quick", "standard", "deep"])
+    ap_.add_argument("--max-invocations", type=int)
+    ap_.add_argument("--out", default="sdi-drift-out")
     v = sub.add_parser("validate", help="check a findings.json against the sdi-findings/1 schema")
     v.add_argument("file")
     for _p in (v, ):
@@ -282,6 +294,54 @@ def _main(argv: Optional[List[str]] = None) -> int:
             print(f"{name}: TPR {t['TPR']:.1%} FPR {t['FPR']:.1%} score {t['score']:+.3f}")
         return 0
 
+    if a.mode == "recon":
+        from . import audit as AU
+        arch = AU.recon(a.repo)
+        os.makedirs(a.out, exist_ok=True)
+        with open(os.path.join(a.out, "architecture.json"), "w", encoding="utf-8") as fh:
+            json.dump(arch, fh, indent=2)
+        with open(os.path.join(a.out, "architecture.md"), "w", encoding="utf-8") as fh:
+            fh.write(AU.architecture_markdown(arch))
+        print(f"wrote {a.out}/architecture.json and architecture.md ({arch['file_count']} files, {len(arch['signals'])} signals; heuristic)")
+        return 0
+    if a.mode == "coverage":
+        from . import audit as AU
+        try:
+            with open(a.ledger, encoding="utf-8") as fh:
+                led = json.load(fh)
+        except (OSError, ValueError) as e:
+            print(f"sdi-drift: error: cannot read ledger: {e}", file=sys.stderr)
+            return 2
+        errs = AU.validate_ledger(led, a.repo)
+        if errs:
+            print("INVALID ledger:\n  " + "\n  ".join(errs[:30]))
+            return 3
+        summ = AU.ledger_summary(led)
+        print(f"valid ledger. run status: {summ['run_status']} ({summ['open_units']} open unit(s)); counts: {summ['counts']}")
+        if a.architecture:
+            with open(a.architecture, encoding="utf-8") as fh:
+                arch_doc = json.load(fh)
+            cr = AU.critic(led, arch_doc)
+            from . import coverage as COV
+            if led.get("profile") in COV.PROFILE_RULES:
+                gaps = COV.check_against_architecture(led, arch_doc)
+                if gaps:
+                    print("INVALID against architecture:\n  " + "\n  ".join(gaps[:30]))
+                    return 3
+            print(f"critic: {cr['unexamined_count']} source path(s) not examined, {len(cr['duplicate_units'])} duplicate unit group(s), {len(cr['thin_covered_claims'])} thin covered claim(s)")
+        print(summ["note"])
+        return 0
+    if a.mode == "audit-plan":
+        from . import audit as AU
+        arch = AU.recon(a.repo)
+        plan = AU.plan_run(arch, a.profile, a.max_invocations)
+        os.makedirs(a.out, exist_ok=True)
+        with open(os.path.join(a.out, "audit-plan.json"), "w", encoding="utf-8") as fh:
+            json.dump(plan, fh, indent=2)
+        print(f"profile {plan['profile']}: {len(plan['playbooks'])} playbook(s) selected; budget: {plan['budget']['run_status']}"
+              + (f" ({plan['budget']['incomplete_reason']})" if plan['budget']['incomplete_reason'] else "")
+              + f"; orchestration: {plan['orchestration']['capability']} (agents launched: {plan['orchestration']['launched_agents']})")
+        return 0 if plan["budget"]["run_status"] != "incomplete" else 3
     if a.mode == "evidence-run":
         from . import evidence as E
         from .sandbox import resolve
