@@ -95,13 +95,15 @@ def associate(candidate: Dict, ledger: Dict) -> List[str]:
     """Stable candidate-to-unit association by the actual affected component (file, narrowed by function when the candidate names one; the
     candidate's own file when no component is given) and by attack class (narrowed to units of the class its CWE belongs to when such units
     exist for that component)."""
-    comp = str(candidate.get("affected_component") or candidate.get("file") or "")
-    f, _, fn = comp.partition(":")
-    out = []
-    for u in ledger.get("units", []):
-        ufile, _, ufn = str(u.get("entry_point", "")).partition(":")
-        if ufile == f and (not fn or fn == ufn or not ufn):
-            out.append(u)
+    def match(comp: str, narrow: bool) -> List[Dict]:
+        f, _, fn = comp.partition(":")
+        res = []
+        for u in ledger.get("units", []):
+            ufile, _, ufn = str(u.get("entry_point", "")).partition(":")
+            if ufile == f and (not narrow or not fn or fn == ufn or not ufn):
+                res.append(u)
+        return res
+    out = match(str(candidate.get("affected_component") or ""), True) or match(str(candidate.get("file") or ""), False)   # free-text component: fall back to the candidate's own file
     cwe = str(candidate.get("cwe", ""))
     try:
         cls = CWE_CLASS.get(int(cwe.split("-", 1)[1])) if cwe.upper().startswith("CWE-") else None
