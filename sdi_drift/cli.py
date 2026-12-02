@@ -200,6 +200,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     se = sub.add_parser("sarif-export", help="export a findings.json as SARIF 2.1.0 (failed or missing tools are recorded as unsuccessful invocations, never as zero findings)")
     se.add_argument("findings")
     se.add_argument("--out", default="sdi-drift.sarif")
+    se.add_argument("--evidence-dir"); se.add_argument("--run-id"); se.add_argument("--repo", default="."); se.add_argument("--key-file"); se.add_argument("--strict", action="store_true")
     st = sub.add_parser("standards", help="print the versioned standards registry (official URL, version, retrieval date, what the code maps)")
     ac = sub.add_parser("assess-check", help="validate a requirement assessment (sdi-assessment/1); no compliance percentages, scanner or CWE tags never count as passed")
     ac.add_argument("assessment")
@@ -343,6 +344,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         if errs:
             print("invalid findings document:\n  " + "\n  ".join(errs[:20]), file=sys.stderr)
             return 2
+        from .findings import enforce_evidence
+        from . import evidence as _E
+        doc, rep = enforce_evidence(doc, a.evidence_dir, a.repo, a.run_id, a.strict, _E.load_key(a.key_file))  # R-05: no unverified `confirmed` in SARIF
+        for d in rep["downgraded"]:
+            print(f"sdi-drift: note: finding {d['id']} exported as needs_validation: " + "; ".join(d["reasons"])[:160], file=sys.stderr)
         with open(a.out, "w", encoding="utf-8") as fh:
             json.dump(to_sarif(doc), fh, indent=2)
         print(f"wrote {a.out} (SARIF 2.1.0)")

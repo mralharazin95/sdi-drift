@@ -40,13 +40,16 @@ def validate_assessment(doc: Dict, store=None, repo: str = ".", run_id=None, key
         if st not in STATUSES:
             errs.append(f"{w}: status {st!r} not one of {STATUSES}")
             continue
-        ev = r.get("evidence") or []
+        if "evidence" in r and not isinstance(r["evidence"], list):
+            errs.append(f"{w}: evidence must be a list, got {type(r['evidence']).__name__}")  # R-13: no truthy non-list bypass
+            continue
+        ev = r.get("evidence", [])
         if st in ("assessed_with_evidence", "failed") and not ev:
             errs.append(f"{w}: {st} needs evidence references")
         if st in ("assessed_with_evidence", "failed"):
             consumed_here: set = set()
             for j, e in enumerate(ev if isinstance(ev, list) else []):
-                errs.extend(f"{w}.evidence[{j}]: {m}" for m in _check_ref(e, store, repo, run_id, key, strict))
+                errs.extend(f"{w}.evidence[{j}]: {m}" for m in _check_ref(e, store, repo, run_id, key, strict, std, r))
         if st == "assessed_with_evidence" and any(e.get("kind") in ("scanner_rule", "cwe_tag") for e in ev if isinstance(e, dict)):
             errs.append(f"{w}: a scanner rule or CWE tag is not evidence that a requirement passed")
         if st == "partially_assessed" and not str(r.get("limitations", "")).strip():
@@ -84,7 +87,10 @@ def _known_requirements(std: Dict, errs: List[str]):
     return None
 
 
-def _check_ref(e, store, repo, run_id, key, strict) -> List[str]:
+_BIND = ("standard_id", "standard_version", "requirement_id", "scope", "expected_outcome")
+
+
+def _check_ref(e, store, repo, run_id, key, strict, std=None, req=None) -> List[str]:
     """An evidence reference must name a record that the trusted verifier accepts. Scanner rules and CWE tags are not evidence."""
     if not isinstance(e, dict):
         return ["reference is not an object"]
@@ -93,6 +99,17 @@ def _check_ref(e, store, repo, run_id, key, strict) -> List[str]:
     eid, fid = e.get("evidence_id"), e.get("finding_id")
     if not isinstance(eid, str) or not isinstance(fid, str) or not eid or not fid:
         return ["evidence_id and finding_id are required"]
+    # semantic binding: a valid record must not support an unrelated requirement. The reference must name the exact standard, version,
+    # requirement, scope and expected outcome, and the first three must equal the assessment being validated.
+    std, req = std or {}, req or {}
+    bad = []
+    for k in _BIND:
+        if not isinstance(e.get(k), str) or not e.get(k).strip():
+            bad.append(f"{k} is required to bind evidence to a requirement")
+    if bad:
+        return bad
+    if e["standard_id"] != std.get("id") or e["standard_version"] != std.get("version") or e["requirement_id"] != req.get("id"):
+        return ["evidence is bound to a different standard, version or requirement than the one being assessed"]
     if not store or not run_id:
         return ["no trusted evidence store and run id given, so this reference cannot be verified"]
     try:

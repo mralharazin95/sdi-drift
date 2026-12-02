@@ -463,6 +463,9 @@ def verify_evidence(evidence_id: str, store: str, repo: str, run_id: str, finger
     Nothing in the finding or candidate JSON is trusted: the record, hashes and artifacts are recomputed."""
     why: List[str] = []
     v = Verdict(False, why, str(evidence_id))
+    if strict:
+        # R-06/R-08: strict is the policy switch. It cannot be combined with a weaker review or evidence-use policy.
+        require_review = register = True
     if not isinstance(evidence_id, str) or not evidence_id.startswith("ev-") or not all(c.isalnum() or c == "-" for c in evidence_id):
         why.append("evidence id is missing or malformed")
         return v

@@ -42,6 +42,24 @@ class Assess(unittest.TestCase):
         self.assertTrue(AS.validate_assessment(self.doc(status="assessed_with_evidence", evidence=[{"kind": "test", "ref": "ev-1"}])))
         self.assertEqual(AS.validate_assessment(self.doc(status="not_assessed")), [])
 
+    def test_non_list_evidence_rejected_for_every_status(self):  # R-13 adversarial: a truthy non-list used to skip the per-reference loop
+        for bad in ("ev-1", {"kind": "evidence_record"}, 1, True, {"a": 1}, "x" * 5):
+            for st in ("assessed_with_evidence", "failed", "partially_assessed", "not_assessed"):
+                e = AS.validate_assessment(self.doc(status=st, limitations="l", evidence=bad))
+                self.assertTrue(any("evidence must be a list" in x for x in e), (st, bad, e))
+
+    def test_evidence_must_be_bound_to_this_requirement(self):
+        ref = {"kind": "evidence_record", "evidence_id": "ev-x", "finding_id": "f", "standard_id": "owasp-asvs", "standard_version": "4.0.3",
+               "requirement_id": "V1.1.1", "scope": "service A", "expected_outcome": "boundary_violated"}
+        def errs(**over):
+            return AS.validate_assessment(self.doc(status="failed", evidence=[{**ref, **over}]))
+        for k in ("standard_id", "standard_version", "requirement_id", "scope", "expected_outcome"):
+            self.assertTrue(any("required to bind" in x for x in errs(**{k: ""})), k)
+        for k, v in (("standard_id", "other"), ("standard_version", "5.0.0"), ("requirement_id", "V2.1.1")):
+            self.assertTrue(any("different standard" in x for x in errs(**{k: v})), k)
+        # a fully bound reference still has to pass the trusted verifier; with no store it is refused, not trusted
+        self.assertTrue(any("cannot be verified" in x for x in errs()))
+
     def test_no_percentages(self):
         d = self.doc(status="not_assessed")
         d["compliance_percent"] = 80

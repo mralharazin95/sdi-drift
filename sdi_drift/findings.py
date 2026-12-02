@@ -289,7 +289,8 @@ def merge_docs(docs: List[dict], evidence: Optional[dict] = None) -> dict:
         if errs:
             raise ValueError("invalid input document: " + "; ".join(errs[:3]))
     ev = evidence or {}
-    docs = [enforce_evidence(d, ev.get("store"), ev.get("repo", "."), ev.get("run_id"), ev.get("strict", False), ev.get("key"))[0] for d in docs]
+    docs = [enforce_evidence(d, ev.get("store"), ev.get("repo", "."), ev.get("run_id"), ev.get("strict", False), ev.get("key"),
+                               bool(ev.get("require_review", False)), bool(ev.get("register", False)))[0] for d in docs]
     findings = [NFinding(**f) for d in docs for f in d["findings"]]
     corroborate(findings)
     tools: List[dict] = []

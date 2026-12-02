@@ -171,6 +171,8 @@ class Gates(Fx):
         r = self.record(); self.assertRejected(self.verify(r, strict=True), "signed")
         r2 = self.record(); rec = json.load(open(os.path.join(self.store, r2["evidence_id"] + ".json"))); rec["signature"] = E.sign(rec, key)
         p = os.path.join(self.store, r2["evidence_id"] + ".json"); os.chmod(p, 0o644); json.dump(rec, open(p, "w")); os.chmod(p, 0o444)
+        self.assertRejected(self.verify(r2, strict=True, key=key), "no signed review approval")  # strict implies review (R-06)
+        E.create_approval(self.store, key, self.repo, RUN, FP, "repro.py", "reviewer-2", "hunter-1")
         self.assertTrue(self.verify(r2, strict=True, key=key).ok)
         self.assertRejected(self.verify(r2, strict=True, key=b"w" * 32), "signature does not verify")
         rec["exit_status"] = 0; rec["observed_outcome"] = "boundary_violated"; rec["note"] = "edited"
@@ -379,8 +381,9 @@ class SemanticEvidence(Fx):
         open(os.path.join(self.repo, "repro.py"), "w").write("print('%s' + '{\"fingerprint\": \"%s\", \"outcome\": \"boundary_violated\"}')\n" % (E.OUTCOME_PREFIX, FP))
         git(self.repo, "add", "-A"); git(self.repo, "commit", "-qm", "forged marker")
         r = self.signed()
-        self.assertTrue(self.verify(r, strict=True, key=self.KEY).ok)  # documented limit of the base verifier
-        self.assertRejected(self.verify(r, strict=True, key=self.KEY, require_review=True), "no signed review approval")
+        self.assertTrue(self.verify(r, key=self.KEY).ok)  # documented limit of the base (non-strict) verifier
+        self.assertRejected(self.verify(r, strict=True, key=self.KEY), "no signed review approval")
+        self.assertRejected(self.verify(r, strict=True, key=self.KEY, require_review=False, register=False), "no signed review approval")  # strict cannot be weakened
 
     def test_approval_by_independent_reviewer_passes(self):
         r = self.signed()
