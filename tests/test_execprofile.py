@@ -189,6 +189,17 @@ class EffectiveConfig(unittest.TestCase):
         self.assertTrue(X.effective_failures({}, pin))
 
 
+class ImageEnv(unittest.TestCase):
+    def test_injected_credential_env_still_fails_but_image_baked_env_does_not(self):
+        pin = EffectiveConfig.GOOD["Image"]
+        base = X.effective_subset(EffectiveConfig.GOOD)
+        inj = dict(base, env=base["env"] + ["API_TOKEN=x"], image_env=["GPG_KEY=abc"])
+        self.assertTrue(any("API_TOKEN" in m for m in X.effective_failures(inj, pin)))
+        baked = dict(base, env=base["env"] + ["GPG_KEY=abc"], image_env=["GPG_KEY=abc"])
+        self.assertEqual(X.effective_failures(baked, pin), [])
+        self.assertTrue(X.effective_failures(dict(base, env=base["env"] + ["GPG_KEY=abc"], image_env=["GPG_KEY=other"]), pin))
+
+
 class Profiles(Fx):
     def test_unknown_profile_rejected(self):
         with self.assertRaises(ValueError):

@@ -325,6 +325,12 @@ def run_reproduction(req: Request, repo: str, store: str, run_id: str, sandbox: 
         try:
             ins = subprocess.run([cmd[0], "inspect", name], capture_output=True, text=True, timeout=30)
             sub = X.effective_subset(json.loads(ins.stdout)) if ins.returncode == 0 else {}
+            if sub.get("image_id"):  # environment baked into the pinned image is the image's own, not something the run injected
+                ie = subprocess.run([cmd[0], "image", "inspect", "--format", "{{json .Config.Env}}", sub["image_id"]], capture_output=True, text=True, timeout=30)
+                try:
+                    sub["image_env"] = [str(x) for x in (json.loads(ie.stdout) or [])] if ie.returncode == 0 else []
+                except (ValueError, TypeError):
+                    sub["image_env"] = []
         except ValueError:
             sub = {}
         pin_id = have[0] if (profile == "strict" and have) else ""
