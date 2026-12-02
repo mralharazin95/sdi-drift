@@ -39,7 +39,7 @@ class Isolation(unittest.TestCase):
             threading.Thread(target=s.serve_forever, daemon=True).start()
         sec = os.path.join(cls.tmp, "provider_key"); open(sec, "w").write(DUMMY_KEY); os.chmod(sec, 0o600)
         pol = os.path.join(cls.tmp, "policy.json")
-        json.dump({"upstreams": {"provider": {"base": f"http://127.0.0.1:{cls.up_port}", "allow_private": True, "secret_file": sec}}}, open(pol, "w"))
+        json.dump({"upstreams": {"provider": {"base": f"http://127.0.0.1:{cls.up_port}", "allow_private": True, "secret_file": sec, "path_allow": ["/.*"]}}}, open(pol, "w"))
         cls.sock = os.path.join(cls.tmp, "egress.sock"); cls.log = os.path.join(cls.tmp, "egress.log")
         cls.proxy = EP.serve(pol, cls.sock, cls.log)
         threading.Thread(target=cls.proxy.serve_forever, daemon=True).start()
@@ -131,12 +131,12 @@ print('G', call('127.0.0.1:{self.other_port}', method='CONNECT'))
         self.assertEqual(len(Upstream.seen), 1, "only the single allowed request may reach any upstream")
 
     def test_private_destinations_denied_when_allow_private_is_off(self):
-        ups = EP.load_policy(self._policy({"allow_private": False}))
+        ups, _ = EP.load_policy(self._policy({"allow_private": False}))
         self.assertIsNone(EP.resolve_ok(ups["p"]["host"], ups["p"]["port"], ups["p"]["allow_private"]))
         self.assertIsNone(EP.resolve_ok("localhost", 80, False)); self.assertIsNone(EP.resolve_ok("169.254.169.254", 80, False))
 
     def _policy(self, extra):
-        p = os.path.join(self.tmp, "p2.json"); json.dump({"upstreams": {"p": dict({"base": "http://127.0.0.1:9"}, **extra)}}, open(p, "w")); return p
+        p = os.path.join(self.tmp, "p2.json"); json.dump({"upstreams": {"p": dict({"base": "http://127.0.0.1:9", "path_allow": ["/.*"]}, **extra)}}, open(p, "w")); return p
 
     def test_target_execution_has_no_network_and_no_socket(self):
         src = os.path.join(self.tmp, "tsrc"); os.makedirs(src); open(os.path.join(src, "t.py"), "w").write(

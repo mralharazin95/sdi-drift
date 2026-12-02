@@ -14,6 +14,29 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m unittest discover -s tests -v
+  live-isolation:
+    # R-17 reference isolation acceptance tests with REAL bubblewrap namespaces (dummy credentials, harmless fixtures, no production secrets).
+    # Mandatory: a failing test fails the job, a SKIPPED test fails the job, and the unittest exit status is preserved (no pipe can mask it).
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap openssl
+      - name: Namespaces must really work on this runner
+        run: bwrap --unshare-all --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --proc /proc --dev /dev /usr/bin/true
+      - name: Mandatory isolation, proxy, TLS, registry and E2E tests
+        shell: bash
+        run: |
+          set -uo pipefail
+          python3 -m unittest tests.test_r17_isolation tests.test_r17_proxy tests.test_replay_registry tests.test_e2e_lifecycle -v > /tmp/iso.log 2>&1
+          rc=$?
+          cat /tmp/iso.log
+          if [ "$rc" -ne 0 ]; then echo "::error::mandatory tests failed (exit $rc)"; exit "$rc"; fi
+          if grep -Eiq "\.\.\. skipped|skipped=" /tmp/iso.log; then echo "::error::mandatory tests were skipped"; exit 1; fi
+          n=$(sed -n 's/^Ran \([0-9]*\) tests.*/\1/p' /tmp/iso.log); echo "executed=$n"
+          if [ "${n:-0}" -lt 50 ]; then echo "::error::too few tests executed ($n)"; exit 1; fi
   dogfood:
     # the tool's own code is scanned with Bandit; medium and high findings fail the build
     runs-on: ubuntu-latest

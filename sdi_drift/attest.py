@@ -37,6 +37,7 @@ class Code(str, Enum):
     GATE_NOT_PASSED = "gate_not_passed"
     LEDGER_INVALID = "ledger_invalid"
     REPLAY = "replay"
+    REGISTRY_CORRUPT = "replay_registry_corrupt"
     EXPIRED = "expired"
     UNRELATED_PATCH = "unrelated_patch"
 
@@ -150,17 +151,61 @@ def verify(path, key: Optional[bytes], repo: str, run_id: str, expected_fingerpr
     if not ledger_path or not os.path.isfile(ledger_path) or not att.get("ledger_head") or not ledger_ok(ledger_path, key, att["ledger_head"]):
         bad.append(Code.LEDGER_INVALID)
     if store:
-        reg = os.path.join(store, "repair-attestations-consumed.json")
-        try:
-            used = set(json.load(open(reg)))
-        except (OSError, ValueError):
-            used = set()
-        if att.get("nonce") in used:
-            bad.append(Code.REPLAY)
-        elif consume and not bad:
-            used.add(att.get("nonce"))
-            E._write_file(reg, json.dumps(sorted(used)).encode())
+        if not isinstance(att.get("nonce"), str) or not att["nonce"]:
+            bad.append(Code.BINDING_MISMATCH)
+        else:
+            status = _claim(store, att["nonce"], consume and not bad)
+            if status is not None:
+                bad.append(status)
     return bad or [Code.OK]
+
+
+_HEX = set("0123456789abcdef")
+
+
+def _claim(store: str, nonce: str, consume: bool) -> Optional[Code]:
+    """Atomic, concurrency-safe replay registry (NEW-14). One file per nonce, named by SHA-256 of the nonce and created with O_CREAT|O_EXCL, so two
+    processes can never both consume the same nonce and there is no read-modify-write window. A registry that cannot be trusted (not a directory,
+    unexpected entries, wrong content, unreadable or malformed legacy list) is REGISTRY_CORRUPT: it is never silently reset and nothing is consumed.
+    Returns None when the nonce is fresh (and, if consume, now claimed), REPLAY when already used, REGISTRY_CORRUPT when the registry is untrusted."""
+    import hashlib
+    h = hashlib.sha256(nonce.encode("utf-8")).hexdigest()
+    d = os.path.join(store, "repair-attestations-consumed.d")
+    legacy = os.path.join(store, "repair-attestations-consumed.json")
+    try:
+        if os.path.lexists(legacy):                              # older registry format: honoured read-only, rejected if malformed
+            old = json.load(open(legacy, encoding="utf-8"))
+            if not isinstance(old, list) or not all(isinstance(x, str) for x in old):
+                return Code.REGISTRY_CORRUPT
+            if nonce in old:
+                return Code.REPLAY
+        if os.path.lexists(d):
+            if os.path.islink(d) or not os.path.isdir(d):
+                return Code.REGISTRY_CORRUPT
+        elif consume:
+            os.makedirs(d, mode=0o700, exist_ok=True)
+        if os.path.isdir(d):
+            for n in os.listdir(d):
+                fp = os.path.join(d, n)
+                if len(n) != 64 or not set(n) <= _HEX or os.path.islink(fp) or not os.path.isfile(fp) or open(fp, encoding="ascii").read() != n + "\n":
+                    return Code.REGISTRY_CORRUPT
+        target = os.path.join(d, h)
+        if os.path.lexists(target):
+            return Code.REPLAY
+        if consume:
+            tmp = os.path.join(store, ".nonce-%s-%s.tmp" % (os.getpid(), uuid.uuid4().hex))   # complete content first, then publish atomically
+            fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            try:
+                with os.fdopen(fd, "w", encoding="ascii") as f:
+                    f.write(h + "\n"); f.flush(); os.fsync(f.fileno())
+                os.link(tmp, target)                             # atomic; raises FileExistsError if another process claimed it first
+            finally:
+                os.unlink(tmp)
+    except FileExistsError:
+        return Code.REPLAY                                       # lost the race: someone else consumed it first
+    except (OSError, ValueError, UnicodeError):
+        return Code.REGISTRY_CORRUPT
+    return None
 
 
 def ledger_ok(path, key: bytes, head: str) -> bool:
