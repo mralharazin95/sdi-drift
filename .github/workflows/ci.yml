@@ -50,3 +50,22 @@ jobs:
           chmod +x "$HOME/bin/osv-scanner"
           echo "$HOME/bin" >> "$GITHUB_PATH"
       - run: SDI_LIVE_TOOLS=1 python -m unittest tests.test_scan.Live -v
+  live-iac:
+    # real hadolint and trivy against a seeded IaC fixture (P1.4); also validates SARIF output against the official OASIS schema
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install jsonschema
+      - name: install hadolint and trivy
+        run: |
+          mkdir -p "$HOME/bin"
+          curl -sSL https://github.com/hadolint/hadolint/releases/download/v2.12.0/hadolint-Linux-x86_64 -o "$HOME/bin/hadolint"
+          chmod +x "$HOME/bin/hadolint"
+          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b "$HOME/bin" v0.58.0
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+      - name: official SARIF schema
+        run: curl -sSL https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json -o "$RUNNER_TEMP/sarif-schema.json"
+      - run: SDI_SARIF_SCHEMA="$RUNNER_TEMP/sarif-schema.json" SDI_LIVE_IAC=1 python -m unittest tests.test_stage4 -v

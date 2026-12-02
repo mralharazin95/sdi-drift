@@ -131,3 +131,83 @@ class AssessmentBinding(unittest.TestCase):
         e = AS.validate_assessment(self.doc({"id": "owasp-asvs", "version": "4.0.3"}, "V1.1.1", status="failed",
                                             evidence=[{"kind": "evidence_record", "evidence_id": "ev-fake", "finding_id": "f1"}]), d, d, "run-1")
         self.assertTrue(e)
+
+
+class SarifIntegrity(unittest.TestCase):
+    def doc(self, **over):
+        f = {"id": "x1", "tool": "t", "rule_id": "r.1", "severity": "HIGH", "message": "m", "file": "a.py", "line": 7, "cwe": "CWE-79",
+             "verdict": "needs_validation", "category": "code"}
+        f.update(over)
+        return {"tools": [{"tool": "t", "status": "ok", "ruleset_hash": "abc", "command": "t scan"}], "findings": [f],
+                "run": {"started_at": "2026-01-01T00:00:00+00:00", "input_hash": "h"}}
+
+    def test_valid_export_passes_structural_and_official_when_available(self):
+        from sdi_drift.sarif_validate import structural_errors, official_errors
+        out = to_sarif(self.doc())
+        self.assertEqual(structural_errors(out), [])
+        off = official_errors(out, os.environ.get("SDI_SARIF_SCHEMA"))
+        if off is None:
+            self.skipTest("official schema or jsonschema not available (set SDI_SARIF_SCHEMA); structural check only")
+        self.assertEqual(off, [])
+
+    def test_no_fabricated_lines(self):
+        for line in (0, None, -3):
+            out = to_sarif(self.doc(line=line))
+            loc = out["runs"][0]["results"][0]["locations"][0]["physicalLocation"]
+            self.assertNotIn("region", loc)
+            self.assertEqual(out["runs"][0]["results"][0]["properties"]["sdi_location_precision"], "file")
+        self.assertEqual(to_sarif(self.doc(file=""))["runs"][0]["results"][0]["locations"], [])
+        self.assertEqual(to_sarif(self.doc())["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["region"]["startLine"], 7)
+
+    def test_validator_rejects_malformed(self):
+        from sdi_drift.sarif_validate import structural_errors
+        self.assertTrue(structural_errors({"version": "2.0.0", "runs": []}))
+        bad = to_sarif(self.doc()); bad["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["region"] = {"startLine": 0}
+        self.assertTrue(structural_errors(bad))
+        bad = to_sarif(self.doc()); bad["runs"][0]["results"][0]["ruleId"] = "undeclared"
+        self.assertTrue(structural_errors(bad))
+
+    def test_failed_tool_is_unsuccessful_invocation_and_provenance_recorded(self):
+        d = self.doc(); d["tools"][0]["status"] = "failed"
+        inv = to_sarif(d)["runs"][0]["invocations"][0]
+        self.assertFalse(inv["executionSuccessful"]); self.assertIn("NOT evidence", inv["toolExecutionNotifications"][0]["message"]["text"])
+        self.assertEqual(inv["properties"]["sdi_ruleset_hash"], "abc"); self.assertEqual(inv["startTimeUtc"], "2026-01-01T00:00:00Z")
+
+    def test_rejected_is_suppressed_not_dropped(self):
+        r = to_sarif(self.doc(verdict="rejected", triage_reason="test only"))["runs"][0]["results"][0]
+        self.assertEqual(r["suppressions"][0]["justification"], "test only")
+
+
+class IacAccounting(unittest.TestCase):
+    def test_iac_present_but_unscanned_is_a_gap(self):
+        from sdi_drift import scan as S
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, "Dockerfile"), "w").write("FROM scratch\n")
+            open(os.path.join(d, "main.tf"), "w").write("")
+            inv = S.iac_inventory(d)
+            self.assertEqual(inv["dockerfile"], ["Dockerfile"]); self.assertEqual(inv["terraform"], ["main.tf"])
+            doc = S.scan(d, tools=["bandit"]) if "bandit" in S.REGISTRY else None
+            if doc:
+                self.assertTrue(any(g["kind"] == "iac_present_not_scanned" for g in doc["coverage_gaps"]))
+                self.assertEqual(doc["metrics"]["iac_files_present"]["dockerfile"], 1)
+
+
+@unittest.skipUnless(os.environ.get("SDI_LIVE_IAC"), "set SDI_LIVE_IAC=1 with hadolint and trivy installed")
+class LiveIac(unittest.TestCase):
+    """Real scanners, real output: proves the adapters parse current hadolint/trivy output (CI job live-iac)."""
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        open(os.path.join(self.d, "Dockerfile"), "w").write("FROM ubuntu:latest\nRUN apt-get install curl\nUSER root\nADD . /app\n")
+        open(os.path.join(self.d, "main.tf"), "w").write('resource "aws_s3_bucket" "b" {\n  bucket = "x"\n  acl = "public-read"\n}\n')
+
+    def test_hadolint_real(self):
+        with tempfile.TemporaryDirectory() as wd:
+            run, fs = Hadolint().run(self.d, wd, 300)
+        self.assertEqual(run.status, "ok", run.note); self.assertTrue(fs, "hadolint should flag this Dockerfile")
+        self.assertTrue(all(f.file == "Dockerfile" and f.line >= 1 for f in fs))
+
+    def test_trivy_real(self):
+        with tempfile.TemporaryDirectory() as wd:
+            run, fs = Trivy().run(self.d, wd, 600)
+        self.assertEqual(run.status, "ok", run.note)
+        self.assertTrue(any(f.category == "iac" for f in fs), "trivy config scan should flag the Dockerfile or the bucket")

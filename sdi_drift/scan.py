@@ -26,6 +26,32 @@ def _git_head(src: str) -> str:
         return ""
 
 
+_IAC_SKIP = {".git", "node_modules", ".venv", "venv", "__pycache__", ".tox"}
+
+
+def iac_inventory(src: str) -> Dict[str, List[str]]:
+    """Infrastructure-as-code files present in the tree, by kind. Used to say whether IaC was actually covered:
+    a scanner that ran successfully on a tree whose IaC files it cannot read is not coverage."""
+    inv: Dict[str, List[str]] = {"dockerfile": [], "terraform": [], "kubernetes_or_compose_yaml": []}
+    for root, dirs, files in os.walk(src):
+        dirs[:] = [d for d in dirs if d not in _IAC_SKIP]
+        for fn in files:
+            rel = os.path.relpath(os.path.join(root, fn), src)
+            low = fn.lower()
+            if low == "dockerfile" or low.startswith("dockerfile.") or low.endswith(".dockerfile"):
+                inv["dockerfile"].append(rel)
+            elif low.endswith(".tf"):
+                inv["terraform"].append(rel)
+            elif low.endswith((".yml", ".yaml")):
+                try:
+                    head = open(os.path.join(root, fn), encoding="utf-8", errors="ignore").read(4000)
+                except OSError:
+                    continue
+                if "apiVersion:" in head and "kind:" in head or "services:" in head:
+                    inv["kubernetes_or_compose_yaml"].append(rel)
+    return {k: sorted(v) for k, v in inv.items() if v}
+
+
 def scan(src: str, tools: Optional[List[str]] = None, opts: Optional[dict] = None, require: Optional[List[str]] = None,
          triage_path: Optional[str] = None, timeout: int = 900) -> dict:
     src = os.path.abspath(src)
@@ -51,6 +77,10 @@ def scan(src: str, tools: Optional[List[str]] = None, opts: Optional[dict] = Non
     for c in SCAN_CATEGORIES:
         if not any(r.category == c and r.status == "ok" for r in runs):
             gaps.append({"kind": "category_not_covered", "category": c, "reason": f"no {c} scanner ran successfully"})
+    iac = iac_inventory(src)
+    if iac and not any(r.category == "iac" and r.status == "ok" for r in runs):
+        gaps.append({"kind": "iac_present_not_scanned", "category": "iac",
+                     "reason": "IaC files present (" + ", ".join(f"{k}: {len(v)}" for k, v in iac.items()) + ") but no IaC scanner ran successfully"})
     gaps += [{"kind": "limitation", "reason": g} for g in STATIC_GAPS]
     live = [f for f in findings if f.verdict != "rejected"]
     metrics = {"total": len(live), "rejected": len(findings) - len(live), "by_category": {}, "by_tool": {}, "owasp_top10_2021": {}, "cwe_top25_2025_hits": 0}
@@ -66,6 +96,7 @@ def scan(src: str, tools: Optional[List[str]] = None, opts: Optional[dict] = Non
     order_idx = {n: i for i, n in enumerate(names)}
     # unique issues: a finding two tools both report counts once (the earlier tool in the requested order keeps it)
     metrics["unique_issues"] = sum(1 for f in live if not any(order_idx.get(t, 99) < order_idx.get(f.tool, 99) for t in f.corroborated_by))
+    metrics["iac_files_present"] = {k: len(v) for k, v in iac.items()}
     metrics["corroborated"] = sum(1 for f in live if f.corroborated_by)
     doc = {
         "schema": SCHEMA,
