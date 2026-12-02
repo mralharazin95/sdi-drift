@@ -154,14 +154,81 @@ class Flow(Base):
         self.assertFalse(any(u["status"] == "covered" for u in res.ledger["units"]))
         self.assertEqual(res.run_status, "incomplete")
 
+    def derived_unit_id(self):
+        from sdi_drift import coverage as COV, audit as A
+        return COV.derive_units(A.recon(self.repo), "standard")[0]["id"]
+
     def test_covered_claim_needs_real_paths_and_critic_can_dispute(self):
-        cov = {"candidates": [], "coverage": [{"unit_id": "authz:idor", "status": "covered", "reviewed_paths": ["app.py", "../x"], "verification_method": "read", "evidence": ["traced"], "limitations": ""}]}
-        res = self.run_it(responder(hunt=cov))
-        u = next(u for u in res.ledger["units"] if u["id"] == "authz:idor")
+        uid = self.derived_unit_id()
+        cov = {"candidates": [], "coverage": [{"unit_id": uid, "status": "covered", "reviewed_paths": ["app.py", "../x"], "verification_method": "read", "evidence": ["traced"], "limitations": ""}]}
+        res = self.run_it(responder(hunt=cov, any_hunter=True))
+        u = next(u for u in res.ledger["units"] if u["id"] == uid)
         self.assertEqual(u["reviewed_paths"], ["app.py"]); self.assertEqual(u["status"], "covered")
-        res = self.run_it(responder(hunt=cov, critic={"gaps": [], "incorrect_claims": ["authz:idor"]}))
-        u = next(u for u in res.ledger["units"] if u["id"] == "authz:idor")
-        self.assertEqual(u["status"], "planned")
+        res = self.run_it(responder(hunt=cov, any_hunter=True, critic={"gaps": [], "incorrect_claims": [uid]}))
+        u = next(u for u in res.ledger["units"] if u["id"] == uid)
+        self.assertNotEqual(u["status"], "covered")      # disputed: reopened (and possibly re-hunted by the follow-up loop, never silently covered)
+
+    # --- NEW-04: derived coverage in the real workflow ---------------------------------------------------------------------------
+    def test_ledger_is_architecture_derived_with_stable_ids_and_explicit_unknowns(self):
+        res = self.run_it(responder())
+        self.assertEqual(res.ledger["basis"], "architecture-derived")
+        self.assertTrue(all(u["id"].startswith("CU-") for u in res.ledger["units"]))
+        self.assertNotIn("see recon entry points", [u["entry_point"] for u in res.ledger["units"]])
+        self.assertIn("undetermined_areas", res.ledger)
+        again = self.run_it(responder())
+        self.assertEqual([u["id"] for u in res.ledger["units"]], [u["id"] for u in again.ledger["units"]])
+
+    def test_unsupported_language_falls_back_and_is_labelled_incomplete(self):
+        d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d, True)
+        open(os.path.join(d, "server.js"), "w").write("const app = require('express')();\napp.get('/x', (req,res)=>res.send(req.query.q));\n")
+        out = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, out, True)
+        res = O.run_audit(d, out, O.ScriptedAdapter(responder(any_hunter=True, hunt={"candidates": [], "coverage": []}), "h", "m"))
+        self.assertEqual(res.ledger["basis"], "fallback-playbook-units"); self.assertIn("fallback_limitations", res.ledger)
+        self.assertEqual(res.run_status, "incomplete"); self.assertTrue(any("fallback coverage units" in r for r in res.incomplete_reasons))
+
+    def test_candidate_attached_by_component_and_attack_class(self):
+        from sdi_drift import coverage as COV
+        from sdi_drift import audit as A
+        units = COV.derive_units(A.recon(self.repo), "standard")
+        cov = {"candidates": [GOOD], "coverage": [{"unit_id": u["id"], "status": "candidate", "reviewed_paths": ["app.py"], "verification_method": "read", "evidence": ["t"], "limitations": ""} for u in units]}
+        res = self.run_it(responder(any_hunter=True, hunt=cov))
+        self.assertTrue(res.candidates)
+        self.assertEqual(COV.link_candidates(res.ledger, res.candidates), [])
+        self.assertTrue(any(u.get("candidate_ids") for u in res.ledger["units"]))
+
+    # --- NEW-05: bounded follow-up hunting --------------------------------------------------------------------------------------
+    def test_critic_gap_triggers_follow_up_hunt_and_validation(self):
+        extra = os.path.join(self.repo, "extra.py"); open(extra, "w").write("def g(x):\n    return x\n")   # source path nobody reviewed
+        roles = []
+        res = self.run_it(responder(log=roles, any_hunter=True, hunt={"candidates": [], "coverage": []}), profile="standard")
+        self.assertTrue(any(r.startswith("followup1:") for r in roles), roles)
+        self.assertEqual(res.run_status, "incomplete")   # nothing covered extra.py: unresolved gap stays explicit
+
+    def test_follow_up_candidates_are_independently_validated(self):
+        roles = []
+        calls = {"n": 0}
+        base = responder(log=roles)
+        def resp(role, prompt):
+            if role.startswith("followup"):
+                calls["n"] += 1
+                return wrap({"candidates": [dict(GOOD, line=2, rule_id="idor-2", file="app.py")], "coverage": []})
+            return base(role, prompt)
+        open(os.path.join(self.repo, "extra.py"), "w").write("def g(x):\n    return x\n")
+        res = O.run_audit(self.repo, self.out, O.ScriptedAdapter(resp, "h", "m"), profile="standard")
+        self.assertTrue(calls["n"] >= 1)
+        fu = [c for c in res.candidates if c["discovered_by"]["id"].startswith("followup")]
+        self.assertTrue(fu); self.assertTrue(all(c["validator"]["id"].startswith("validator:") and c["confirmed_by_agent"] is False for c in fu))
+
+    def test_quick_profile_does_not_hunt_follow_ups_and_budget_reserve_is_kept(self):
+        open(os.path.join(self.repo, "extra.py"), "w").write("def g(x):\n    return x\n")
+        roles = []
+        self.run_it(responder(log=roles, any_hunter=True), profile="quick")
+        self.assertFalse(any(r.startswith("followup") for r in roles))
+        roles = []
+        res = self.run_it(responder(log=roles, any_hunter=True), profile="standard", max_invocations=9)
+        used = len(roles)
+        self.assertLessEqual(used, 9)
+        self.assertTrue(any(r.startswith("final") for r in roles) or res.run_status == "incomplete")
 
     def test_independence_label_when_validator_differs(self):
         v = O.ScriptedAdapter(responder(), "v", "model-b")
@@ -319,3 +386,17 @@ class AgentWorkspaceIsolation(unittest.TestCase):
         self.assertFalse(res.ok)
         time.sleep(4)
         self.assertFalse(os.path.exists(marker), "a grandchild outlived the agent timeout")
+
+
+class PriorRunStamps(Base):
+    def test_run_stamps_covered_units_so_a_later_change_reopens_them(self):
+        from sdi_drift import coverage as COV, audit as A
+        units = COV.derive_units(A.recon(self.repo), "standard")
+        cov = {"candidates": [], "coverage": [{"unit_id": u["id"], "status": "covered", "reviewed_paths": ["app.py"], "verification_method": "read", "evidence": ["t"], "limitations": ""} for u in units]}
+        res = self.run_it(responder(any_hunter=True, hunt=cov))
+        covered = [u for u in res.ledger["units"] if u["status"] == "covered"]
+        self.assertTrue(covered and all("impact" in u for u in covered))
+        self.assertEqual(COV.revalidate(res.ledger, self.repo, A.recon(self.repo))["reopened"], [])
+        self.assertTrue(COV.revalidate(res.ledger, self.repo)["reopened"])     # stamped with architecture facts: they must be supplied
+        open(os.path.join(self.repo, "requirements.txt"), "w").write("flask==0.1\n")        # configuration change
+        self.assertEqual(sorted(COV.revalidate(res.ledger, self.repo, A.recon(self.repo))["reopened"]), sorted(u["id"] for u in covered))
