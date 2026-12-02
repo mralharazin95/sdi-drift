@@ -290,3 +290,51 @@ class SnapshotSafety(unittest.TestCase):
         os.mkfifo(os.path.join(repo, "f"))
         ex = snapshot_tree(repo, os.path.join(root, "s"))
         self.assertEqual(sorted(ex), ["f", "h"])
+
+
+class ConsumptionBoundary(Fx):
+    """Reproduced defect: a hand-written findings.json with confirmed + evidence_status 'verified' + any evidence_id passed
+    validate and merge. enforce_evidence is the boundary that re-verifies every confirmed finding."""
+
+    def doc(self, eid, fid=None):
+        from sdi_drift import findings as F
+        return {"schema": F.SCHEMA, "run": {}, "tools": [{"tool": "manual", "category": "manual", "status": "ok", "version": "1"}],
+                "coverage_gaps": [], "metrics": {},
+                "findings": [{"id": fid or FP, "tool": "manual", "category": "manual", "rule_id": "r", "cwe": "CWE-862", "severity": "HIGH",
+                              "file": "a.py", "line": 1, "message": "m", "verdict": "confirmed",
+                              "evidence": {"evidence_status": "verified", "evidence_id": eid}}]}
+
+    def test_forged_confirmed_is_downgraded(self):
+        from sdi_drift import findings as F
+        d = self.doc("ev-forged")
+        self.assertEqual(F.validate(d), [])  # schema alone cannot tell: that is why the boundary exists
+        out, rep = F.enforce_evidence(d, self.store, self.repo, RUN)
+        self.assertEqual(out["findings"][0]["verdict"], "needs_validation")
+        self.assertEqual(d["findings"][0]["verdict"], "confirmed")  # input not mutated
+        self.assertEqual(rep["verified"], 0)
+
+    def test_no_store_fails_closed(self):
+        from sdi_drift import findings as F
+        out, rep = F.enforce_evidence(self.doc("ev-x"))
+        self.assertEqual(out["findings"][0]["verdict"], "needs_validation")
+
+    def test_genuine_synthetic_record_survives_and_replay_is_blocked(self):
+        from sdi_drift import findings as F
+        rec = self.record()
+        d = self.doc(rec["evidence_id"])
+        d["findings"].append(dict(d["findings"][0], id="other"))  # second finding reusing the same record
+        out, rep = F.enforce_evidence(d, self.store, self.repo, RUN)
+        self.assertEqual([f["verdict"] for f in out["findings"]], ["confirmed", "needs_validation"])
+
+    def test_malformed_record_is_controlled(self):
+        from sdi_drift import findings as F
+        open(os.path.join(self.store, "ev-bad.json"), "w").write("{not json")
+        os.chmod(os.path.join(self.store, "ev-bad.json"), 0o644)
+        out, _ = F.enforce_evidence(self.doc("ev-bad"), self.store, self.repo, RUN)
+        self.assertEqual(out["findings"][0]["verdict"], "needs_validation")
+
+    def test_merge_downgrades_forged(self):
+        from sdi_drift import findings as F
+        a, b = self.doc("ev-forged"), self.doc("ev-forged2", fid="z")
+        m = F.merge_docs([a, b])
+        self.assertTrue(all(f["verdict"] != "confirmed" for f in m["findings"]))
