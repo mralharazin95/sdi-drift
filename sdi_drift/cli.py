@@ -182,6 +182,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ve.add_argument("--evidence-id", required=True)
     ve.add_argument("--strict", action="store_true", help="require a signed record")
     ve.add_argument("--key-file")
+    ve.add_argument("--register-use", action="store_true", help="bind the record to this finding in a persistent registry so it cannot be reused for another finding, even from another process")
     ve.add_argument("--require-review", action="store_true", help="also require a signed approval of the exact test by an independent reviewer")
     at = sub.add_parser("approve-test", help="trusted command: sign a review approval for one reproduction test (reviewer must differ from the discoverer)")
     at.add_argument("--store", required=True); at.add_argument("--repo", default="."); at.add_argument("--run-id", required=True)
@@ -277,7 +278,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0 if rec["execution_status"] == "completed" else 3
     if a.mode == "verify-evidence":
         from . import evidence as E
-        v = E.verify_evidence(a.evidence_id, a.store, a.repo, a.run_id, a.fingerprint, strict=a.strict, key=E.load_key(a.key_file), require_review=a.require_review)
+        v = E.verify_evidence(a.evidence_id, a.store, a.repo, a.run_id, a.fingerprint, strict=a.strict, key=E.load_key(a.key_file), require_review=a.require_review, register=a.register_use)
         print("VERIFIED" if v.ok else "REJECTED: " + "; ".join(v.reasons))
         return 0 if v.ok else 3
     if a.mode == "approve-test":
