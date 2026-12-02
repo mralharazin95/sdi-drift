@@ -24,7 +24,118 @@ Source of the review list: the 2026-12-02 consolidated review (PRs #1-#5). Rows 
 | R-16 | 3 | Recon is heuristic; coverage-unit fields are placeholders | audit.py | OPEN | | | | OPEN |
 | R-17 | all | Real agent end-to-end run (Claude Code or Codex) | orchestrate.py | BLOCKED: needs an agent CLI and credentials on a machine; never in chat | | | | BLOCKED |
 
-## Full review scope (added 2026-12-02 21:08)
+## Complete item register (104 items, 2026-12-02 21:40)
+
+Each row maps a numbered correction of the consolidated review. Priority follows the review work order (P0 evidence trust, isolation, storage, filesystem, assessment evidence; P1 audit correctness, orchestration, scanner provenance, real integration; P2 deeper profiles, parallelism, extra standards). Reproduction status: REPRODUCED = a script or test showed the defect before the fix; UNTESTED = never run against the old code. Fix commits are short SHAs on the owning branch (see merge-forward in the closure report). VERIFIED requires a regression test, green CI on the branch tip and a before/after reproduction; unit tests alone never qualify.
+
+| Item | Priority | Component | Reproduction | Fix commit | Regression test | CI evidence | Status | Limitations | Blocked by |
+|---|---|---|---|---|---|---|---|---|---|
+| PR1.1 | P0 | evidence.py, findings.py, cli.py | before-state recorded in R-05 row | c30627e 99ae56b f10c10e 315871f | ConsumptionBoundary (test_evidence), test_sarif_plain_dict_cannot_export_forged_confirmed | tip CI table below | FIXED - PENDING VERIFICATION | A caller that reads a raw dict it loaded itself is outside the library's control (docs/remediation/EVIDENCE_BOUNDARIES.md) | none |
+| PR1.2 | P0 | evidence.py, findings.py, cli.py | no before-state script (new capability or not yet taken up) | 99ae56b | ConsumptionBoundary | tip CI table below | PARTIAL | validate() is structure only; enforce_evidence/trusted_view carry the security decision. Not every public entry point forces the split | none |
+| PR1.3 | P0 | evidence.py, findings.py, cli.py | before-state recorded in R-05 row | c30627e 99ae56b f10c10e 315871f | ConsumptionBoundary (test_evidence), test_sarif_plain_dict_cannot_export_forged_confirmed | tip CI table below | FIXED - PENDING VERIFICATION | A caller that reads a raw dict it loaded itself is outside the library's control (docs/remediation/EVIDENCE_BOUNDARIES.md) | none |
+| PR1.4 | P0 | evidence.py, findings.py, cli.py | no before-state script (new capability or not yet taken up) | c30627e | SemanticEvidence, test_reviewer_bound_to_real_invocation | tip CI table below | FIXED - PENDING VERIFICATION | Binding is to fingerprint, test hash and source commit/tree recorded by the runner; it is not proof the vulnerability is real | none |
+| PR1.5 | P0 | evidence.py, findings.py, cli.py | before-state recorded in R-06 row | f10c10e | SemanticEvidence (4 tests) | tip CI table below | FIXED - PENDING VERIFICATION | Marker-only test still passes the base verifier by design; review is required in strict | none |
+| PR1.6 | P0 | evidence.py, findings.py, cli.py | before-state recorded in R-06 row | f10c10e c30627e | SemanticEvidence | tip CI table below | PARTIAL | Signed independent approval of the exact test exists. Observable canary-based boundary harnesses are not implemented | needs reviewer independence from a real model run (R-17) |
+| PR1.7 | P0 | evidence.py, findings.py, cli.py | before-state recorded in R-07 row | 06a07e0 31c312d c30627e | test_reviewer_bound_to_real_invocation, approval verdict tests | tip CI table below | FIXED - PENDING VERIFICATION | Run metadata is signed (sign-run-metadata) but the signer is the operator process; a compromised controller can forge it | R-17 for real agents |
+| PR1.8 | P0 | evidence.py, findings.py, cli.py | no before-state script (new capability or not yet taken up) | c30627e | load_key private-file tests | tip CI table below | PARTIAL | Key file policy enforced (no symlink, no group/other access). Store protection from agents depends on the isolated agent environment (R-12) and operator placement | R-12/R-17 |
+| PR1.9 | P0 | evidence.py, findings.py, cli.py | before-state recorded in R-08 row | 3b3ba06 f10c10e | PersistentReplay (2 tests) | tip CI table below | FIXED - PENDING VERIFICATION | Registry is a directory an operator can delete; strict now forces registration | none |
+| PR1.10 | P0 | evidence.py, findings.py, cli.py | not started |  |  |  | OPEN | Not specifically audited this round. R-13a covers one malformed-field class (non-list evidence) | none |
+| PR1.11 | P0 | evidence.py, findings.py, cli.py | not started |  |  |  | OPEN | Not specifically audited this round. R-13a covers one malformed-field class (non-list evidence) | none |
+| PR1.12 | P0 | evidence.py, findings.py, cli.py | before-state recorded in R-04 row | 6fdfdb9 | RealDocker.test_genuine_sandboxed_reproduction | tip CI table below | PARTIAL | Strict requires a key and signed records; unsigned local evidence is accepted only outside strict | none |
+| PR1.13 | P0 | evidence.py, findings.py, cli.py | no before-state script (new capability or not yet taken up) | c30627e | load_key tests | tip CI table below | PARTIAL | Rotation and per-run key derivation are not implemented | none |
+| PR1.14 | P0 | evidence.py, findings.py, cli.py | not started |  |  |  | OPEN | Not specifically audited this round. R-13a covers one malformed-field class (non-list evidence) | none |
+| PR2.1 | P0 | execprofile.py, evidence.py | before-state recorded in R-01 row | e88da3a | SnapshotSafety (2 tests) | tip CI table below | VERIFIED | Verified for the evidence snapshot only; the fix loop and agent workspace copies are separate rows (PR4.1) | none |
+| PR2.2 | P0 | execprofile.py, evidence.py | before-state recorded in R-01 row | e88da3a eb3c8b8 | SnapshotSafety, Export | tip CI table below | PARTIAL | Snapshot and export reviewed and fixed; fix-loop and agent copies are covered by PR4.1; no full audit of every traversal was done | none |
+| PR2.3 | P0 | execprofile.py, evidence.py | before-state recorded in R-09 row | 679ec98 eb3c8b8 | StrictPolicyModel, QuotaAndPolicyValues | tip CI table below | FIXED - PENDING VERIFICATION | Allowlist model; a new Docker option is rejected until added | none |
+| PR2.4 | P0 | execprofile.py, evidence.py | before-state recorded in R-09 row | 679ec98 eb3c8b8 | StrictPolicyModel, QuotaAndPolicyValues | tip CI table below | FIXED - PENDING VERIFICATION | Allowlist model; a new Docker option is rejected until added | none |
+| PR2.5 | P0 | execprofile.py, evidence.py | before-state recorded in R-09 row | eb3c8b8 5b7772d | EffectiveConfig tests (synthetic), RealDocker (real daemon in CI) | tip CI table below | FIXED - PENDING VERIFICATION | Effective check reads docker inspect before start. Image-baked env is now distinguished from injected env (found by the real CI test) | none |
+| PR2.6 | P0 | execprofile.py, evidence.py | no before-state script (new capability or not yet taken up) | eb3c8b8 | QuotaAndPolicyValues, RealDocker | tip CI table below | FIXED - PENDING VERIFICATION | Source /work:ro, scratch /scratch:rw verified in effective mounts | none |
+| PR2.7 | P0 | execprofile.py, evidence.py | no before-state script (new capability or not yet taken up) | 679ec98 | Env tests (test_execprofile) | tip CI table below | PARTIAL | HOME/PATH/tmp controlled; caches not exhaustively enumerated | none |
+| PR2.8 | P0 | execprofile.py, evidence.py | before-state recorded in R-10 row | eb3c8b8 | Profiles (mock), RealDocker.test_genuine_sandboxed_reproduction, test_real_daemon_refuses_tag_in_strict_and_does_not_pull | tip CI table below | FIXED - PENDING VERIFICATION | Allowed digests are supplied by the operator; the tool does not decide trust. Not a registry signature check | none |
+| PR2.9 | P0 | execprofile.py, evidence.py | before-state recorded in R-10 row | eb3c8b8 | Profiles (mock), RealDocker.test_genuine_sandboxed_reproduction, test_real_daemon_refuses_tag_in_strict_and_does_not_pull | tip CI table below | FIXED - PENDING VERIFICATION | Allowed digests are supplied by the operator; the tool does not decide trust. Not a registry signature check | none |
+| PR2.10 | P0 | execprofile.py, evidence.py | before-state recorded in R-11 row | eb3c8b8 | BoundedRun | tip CI table below | FIXED - PENDING VERIFICATION |  | none |
+| PR2.11 | P0 | execprofile.py, evidence.py | before-state recorded in R-11 row | eb3c8b8 | BoundedRun scratch quota | tip CI table below | FIXED - PENDING VERIFICATION | Quota is polled, so a fast writer can overshoot between polls; tmpfs size and ulimit fsize are kernel-enforced | none |
+| PR2.12 | P0 | execprofile.py, evidence.py | before-state recorded in R-11 row | eb3c8b8 | BoundedRun | tip CI table below | FIXED - PENDING VERIFICATION |  | none |
+| PR2.13 | P0 | execprofile.py, evidence.py | before-state recorded in R-11 row | eb3c8b8 | Export (test_execprofile) | tip CI table below | FIXED - PENDING VERIFICATION | Descriptor-based no-follow export with allowlist, non-recursive default; tested on Linux only | none |
+| PR2.14 | P0 | execprofile.py, evidence.py | no before-state script (new capability or not yet taken up) | eb3c8b8 | Export (test_execprofile) | tip CI table below | FIXED - PENDING VERIFICATION | Descriptor-based no-follow export with allowlist, non-recursive default; tested on Linux only | none |
+| PR2.15 | P0 | execprofile.py, evidence.py | no before-state script (new capability or not yet taken up) | eb3c8b8 | Export (test_execprofile) | tip CI table below | FIXED - PENDING VERIFICATION | Descriptor-based no-follow export with allowlist, non-recursive default; tested on Linux only | none |
+| PR2.16 | P0 | execprofile.py, evidence.py | no before-state script (new capability or not yet taken up) | 6fdfdb9 | SnapshotSafety | tip CI table below | PARTIAL | Snapshot hash is recorded and rechecked; coverage of every race is not proven | none |
+| PR2.17 | P0 | execprofile.py, evidence.py | no before-state script (new capability or not yet taken up) | eb3c8b8 | Probe tests; RealDocker.test_isolation_assumptions_hold_in_a_real_container | tip CI table below | FIXED - PENDING VERIFICATION | Probe uses the same pinned image; a malicious image could lie to the probe, so the effective inspect from the daemon is the primary check | none |
+| PR2.18 | P0 | execprofile.py, evidence.py | before-state recorded in R-04 row | 6fdfdb9 eb3c8b8 | RealDocker (3 tests, real daemon, CI only) | tip CI table below | VERIFIED | Runs only in CI; not run locally | none |
+| PR3.1 | P1 | audit.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR3.2 | P1 | audit.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR3.3 | P1 | audit.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR3.4 | P1 | audit.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR3.5 | P1 | audit.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR3.6 | P1 | audit.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR3.7 | P1 | audit.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR3.8 | P1 | audit.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR3.9 | P1 | audit.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR3.10 | P1 | audit.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR3.11 | P2 | audit.py | not started |  |  |  | OPEN | Not started in the P0 pass | P1 |
+| PR3.12 | P1 | audit.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR3.13 | P1 | audit.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR3.14 | P1 | audit.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR3.15 | P1 | audit.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR4.1 | P0 | orchestrate.py, agentiso.py | no before-state script (new capability or not yet taken up) | 679ec98 e90038e | AgentWorkspaceIsolation, RealDaemon | tip CI table below | FIXED - PENDING VERIFICATION |  | none |
+| PR4.2 | P0 | orchestrate.py, agentiso.py | before-state recorded in R-12 row | e90038e | RealDaemon.test_real_daemon_read_only_mount (kernel-enforced, CI) | tip CI table below | FIXED - PENDING VERIFICATION | Only with ContainerAgentAdapter. The default CommandAdapter runs on the host and prints a warning | R-17 |
+| PR4.3 | P0 | orchestrate.py, agentiso.py | before-state recorded in R-12 row | e90038e | AdapterSynthetic, EffectiveAgent | tip CI table below | PARTIAL | Agent container uses approved network only; target-code execution stays in the network-none sandbox. Egress allow-list is the operator's proxy and is UNVERIFIED here | R-17, operator proxy |
+| PR4.4 | P0 | orchestrate.py, agentiso.py | before-state recorded in R-12 row | 679ec98 | AgentWorkspaceIsolation | tip CI table below | FIXED - PENDING VERIFICATION | Name-based credential filtering; secrets inside ordinary files are not detected | none |
+| PR4.5 | P0 | orchestrate.py, agentiso.py | before-state recorded in R-12 row | e90038e | RealDaemon store_visible==False (CI) | tip CI table below | FIXED - PENDING VERIFICATION | Needs the store to be outside the mounted path (enforced) and the controller to run outside the agent container | none |
+| PR4.6 | P0 | orchestrate.py, agentiso.py | before-state recorded in R-11 row | 679ec98 | BoundedRun, AgentWorkspaceIsolation | tip CI table below | FIXED - PENDING VERIFICATION |  | none |
+| PR4.7 | P0 | orchestrate.py, agentiso.py | before-state recorded in R-11 row | 679ec98 | BoundedRun, AgentWorkspaceIsolation | tip CI table below | FIXED - PENDING VERIFICATION |  | none |
+| PR4.8 | P1 | orchestrate.py, agentiso.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR4.9 | P1 | orchestrate.py, agentiso.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR4.10 | P1 | orchestrate.py, agentiso.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR4.11 | P1 | orchestrate.py, agentiso.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR4.12 | P1 | orchestrate.py, agentiso.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR4.13 | P1 | orchestrate.py, agentiso.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR4.14 | P1 | orchestrate.py, agentiso.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR4.15 | P1 | orchestrate.py, agentiso.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR4.16 | P1 | orchestrate.py, agentiso.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR4.17 | P1 | orchestrate.py, agentiso.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR4.18 | P1 | orchestrate.py, agentiso.py | no before-state script (new capability or not yet taken up) | e90038e | ReviewBinding | tip CI table below | PARTIAL | Approval binds to the exact test hash; any change invalidates it. A separate fresh-verifier workflow is not implemented | none |
+| PR4.19 | P1 | orchestrate.py, agentiso.py | no before-state script (new capability or not yet taken up) | e90038e | orchestrate tests | tip CI table below | PARTIAL | Source commit/tree recorded in signed metadata; non-git sources have no revision | none |
+| PR4.20 | P0 | orchestrate.py, agentiso.py | no before-state script (new capability or not yet taken up) | e90038e c30627e | ReviewBinding | tip CI table below | PARTIAL | Invocation ids and roles logged and signed; real model identity cannot be proven with stub agents | R-17 |
+| PR4.21 | P1 | orchestrate.py, agentiso.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR4.22 | P2 | orchestrate.py, agentiso.py | not started |  |  |  | OPEN | Not started in the P0 pass | P1 |
+| PR4.23 | P1 | orchestrate.py, agentiso.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR4.24 | P1 | orchestrate.py, agentiso.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR4.25 | P1 | orchestrate.py, agentiso.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR4.26 | P1 | orchestrate.py, agentiso.py | no before-state script (new capability or not yet taken up) |  |  |  | BLOCKED | Needs an authorized isolated environment and provider credentials; no real agent has been run | R-17 |
+| PR4.27 | P1 | orchestrate.py, agentiso.py | no before-state script (new capability or not yet taken up) | e90038e | AdapterSynthetic labels | tip CI table below | PARTIAL | Stub runs are labelled simulated and rejected by provenance checks | none |
+| PR5.1 | P0 | assessment.py, sarif_export.py, adapters.py | no before-state script (new capability or not yet taken up) | 315871f | tests/test_assessment_binding.py (6 tests, synthetic evidence record signed with a test key) | tip CI table below | FIXED - PENDING VERIFICATION | Only evidence_record references accepted; each needs a signed binding | none |
+| PR5.2 | P0 | assessment.py, sarif_export.py, adapters.py | no before-state script (new capability or not yet taken up) | 315871f | tests/test_assessment_binding.py (6 tests, synthetic evidence record signed with a test key) | tip CI table below | FIXED - PENDING VERIFICATION | Only evidence_record references accepted; each needs a signed binding | none |
+| PR5.3 | P0 | assessment.py, sarif_export.py, adapters.py | no before-state script (new capability or not yet taken up) | f10c10e | AssessmentBinding, Assess | tip CI table below | FIXED - PENDING VERIFICATION | Only standards with a shipped requirement list can be assessed | none |
+| PR5.4 | P2 | assessment.py, sarif_export.py, adapters.py | not started |  |  |  | OPEN | Not started in the P0 pass | P1 |
+| PR5.5 | P2 | assessment.py, sarif_export.py, adapters.py | not started |  |  |  | OPEN | Not started in the P0 pass | P1 |
+| PR5.6 | P2 | assessment.py, sarif_export.py, adapters.py | not started |  |  |  | OPEN | Not started in the P0 pass | P1 |
+| PR5.7 | P1 | assessment.py, sarif_export.py, adapters.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR5.8 | P2 | assessment.py, sarif_export.py, adapters.py | not started |  |  |  | OPEN | Not started in the P0 pass | P1 |
+| PR5.9 | P1 | assessment.py, sarif_export.py, adapters.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR5.10 | P0 | assessment.py, sarif_export.py, adapters.py | no before-state script (new capability or not yet taken up) | 315871f f10c10e | test_assessment_binding, Assess | tip CI table below | FIXED - PENDING VERIFICATION | Verified violation evidence is never accepted as proof that a requirement passed (assessed_with_evidence refused) | none |
+| PR5.11 | P1 | assessment.py, sarif_export.py, adapters.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR5.12 | P1 | assessment.py, sarif_export.py, adapters.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR5.13 | P1 | assessment.py, sarif_export.py, adapters.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR5.14 | P1 | assessment.py, sarif_export.py, adapters.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR5.15 | P1 | assessment.py, sarif_export.py, adapters.py | no before-state script (new capability or not yet taken up) |  |  | tip CI table below | PARTIAL | Existing SARIF export keeps suppression semantics and labels severity buckets as non-CVSS; no new tests this round | none |
+| PR5.16 | P1 | assessment.py, sarif_export.py, adapters.py | no before-state script (new capability or not yet taken up) |  |  | tip CI table below | PARTIAL | Existing SARIF export keeps suppression semantics and labels severity buckets as non-CVSS; no new tests this round | none |
+| PR5.17 | P2 | assessment.py, sarif_export.py, adapters.py | not started |  |  |  | OPEN | Not started in the P0 pass | P1 |
+| PR5.18 | P0 | assessment.py, sarif_export.py, adapters.py | no before-state script (new capability or not yet taken up) | f10c10e 315871f | test_sarif_plain_dict_cannot_export_forged_confirmed, ConsumptionBoundary | tip CI table below | FIXED - PENDING VERIFICATION |  | none |
+| PR5.19 | P1 | assessment.py, sarif_export.py, adapters.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR5.20 | P1 | assessment.py, sarif_export.py, adapters.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR5.21 | P1 | assessment.py, sarif_export.py, adapters.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR5.22 | P1 | assessment.py, sarif_export.py, adapters.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR5.23 | P1 | assessment.py, sarif_export.py, adapters.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR5.24 | P1 | assessment.py, sarif_export.py, adapters.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR5.25 | P1 | assessment.py, sarif_export.py, adapters.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR5.26 | P1 | assessment.py, sarif_export.py, adapters.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR5.27 | P1 | assessment.py, sarif_export.py, adapters.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR5.28 | P1 | assessment.py, sarif_export.py, adapters.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR5.29 | P1 | assessment.py, sarif_export.py, adapters.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
+| PR5.30 | P2 | assessment.py, sarif_export.py, adapters.py | not started |  |  |  | OPEN | Not started in the P0 pass | P1 |
+
+## Full review scope (added 2026-12-02 21:08, superseded by the register above; kept for the review wording)
 
 Every numbered correction in the 2026-12-02 consolidated review, not only the R-items above. `Status` is OPEN unless the mapped R-item has a status; a mapped item inherits that status only where the R-item covers the whole sentence (see its row), otherwise treat as PARTIAL. PR 5 items are listed only if the review file has a numbered list for it.
 
