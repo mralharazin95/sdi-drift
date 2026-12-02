@@ -242,7 +242,7 @@ def compute_metrics(findings: List[NFinding], tool_order: List[str]) -> dict:
     return metrics
 
 
-def enforce_evidence(doc: dict, store=None, repo: str = ".", run_id=None, strict: bool = False, key=None):
+def enforce_evidence(doc: dict, store=None, repo: str = ".", run_id=None, strict: bool = False, key=None, require_review: bool = False):
     """Security boundary for `confirmed`. `validate` only checks structure; this re-verifies every confirmed finding against the
     trusted evidence store (recomputing hashes, binding to run, revision, finding id and replay). A confirmed finding that cannot be
     verified here is downgraded to needs_validation with the reasons, never kept as confirmed. With no store configured, every
@@ -262,7 +262,7 @@ def enforce_evidence(doc: dict, store=None, repo: str = ".", run_id=None, strict
         else:
             try:
                 from . import evidence as E
-                v = E.verify_evidence(ev.get("evidence_id", ""), store, repo, run_id, f.get("id", ""), strict=strict, key=key, consumed=consumed)
+                v = E.verify_evidence(ev.get("evidence_id", ""), store, repo, run_id, f.get("id", ""), strict=strict, key=key, consumed=consumed, require_review=require_review)
                 reasons = list(v.reasons)
             except Exception as e:  # malformed record or unreadable store: controlled, fail closed
                 reasons = [f"evidence verification could not run ({type(e).__name__})"]

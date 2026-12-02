@@ -182,6 +182,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     ve.add_argument("--evidence-id", required=True)
     ve.add_argument("--strict", action="store_true", help="require a signed record")
     ve.add_argument("--key-file")
+    ve.add_argument("--require-review", action="store_true", help="also require a signed approval of the exact test by an independent reviewer")
+    at = sub.add_parser("approve-test", help="trusted command: sign a review approval for one reproduction test (reviewer must differ from the discoverer)")
+    at.add_argument("--store", required=True); at.add_argument("--repo", default="."); at.add_argument("--run-id", required=True)
+    at.add_argument("--fingerprint", required=True); at.add_argument("--test", required=True); at.add_argument("--reviewer-id", required=True)
+    at.add_argument("--discovered-by", required=True); at.add_argument("--invocation-id", default=""); at.add_argument("--key-file", required=True)
     rc = sub.add_parser("recon", help="static reconnaissance: write architecture.json and architecture.md (heuristic; trust boundaries are left for a reviewer)")
     rc.add_argument("--repo", default=".")
     rc.add_argument("--out", default="sdi-drift-out")
@@ -379,9 +384,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0 if rec["execution_status"] == "completed" else 3
     if a.mode == "verify-evidence":
         from . import evidence as E
-        v = E.verify_evidence(a.evidence_id, a.store, a.repo, a.run_id, a.fingerprint, strict=a.strict, key=E.load_key(a.key_file))
+        v = E.verify_evidence(a.evidence_id, a.store, a.repo, a.run_id, a.fingerprint, strict=a.strict, key=E.load_key(a.key_file), require_review=a.require_review)
         print("VERIFIED" if v.ok else "REJECTED: " + "; ".join(v.reasons))
         return 0 if v.ok else 3
+    if a.mode == "approve-test":
+        from . import evidence as E
+        try:
+            E.create_approval(a.store, E.load_key(a.key_file), a.repo, a.run_id, a.fingerprint, a.test, a.reviewer_id, a.discovered_by, a.invocation_id)
+        except (PermissionError, OSError) as e:
+            print(f"sdi-drift: refused: {e}", file=sys.stderr)
+            return 3
+        print("approval recorded")
+        return 0
     if a.mode == "validate":
         try:
             _doc = json.load(open(a.file, encoding="utf-8"))
