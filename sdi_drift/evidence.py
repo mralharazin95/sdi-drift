@@ -201,7 +201,7 @@ def snapshot_tree(src: str, dst: str, readable_by_others: bool = False) -> List[
 
 def _docker_argv(sb: Sandbox, src: str, argv: List[str], name: str, scratch: Optional[str] = None) -> List[str]:
     uid = os.getuid() if hasattr(os, "getuid") else 1000
-    return [sb.binary, "run", "--rm", "--name", name, "--network", "none", "--cap-drop", "ALL",
+    return [sb.binary, "run", "--rm", "--pull", "never", "--name", name, "--network", "none", "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges", "--pids-limit", "128", "--memory", "512m", "--cpus", "1",
             "--read-only", "--tmpfs", CONTAINER_TMPFS, "-u", f"{uid or 65534}:{uid or 65534}", "-e", "HOME=/tmp",
             "-v", f"{src}:/work:ro"] + (["-v", f"{scratch}:/scratch:rw"] if scratch else []) + ["-w", "/work", sb.image] + argv
@@ -251,6 +251,11 @@ def run_reproduction(req: Request, repo: str, store: str, run_id: str, sandbox: 
     try:
         dst = os.path.join(snap, "src")
         rec["snapshot_excluded"] = snapshot_tree(repo, dst, readable_by_others=(os.getuid() == 0 if hasattr(os, "getuid") else False))
+        have = subprocess.run([sb.binary, "image", "inspect", "--format", "{{.Id}}", sb.image], capture_output=True, text=True, timeout=30)
+        if have.returncode != 0:  # never pull implicitly while running target code: the operator pulls (and ideally pins) the image first
+            rec["execution_status"] = "runner_unavailable"
+            rec["note"] = f"image {sb.image} is not present locally and the runner never pulls images implicitly; pull it first (`docker pull`), ideally by digest; nothing was executed"
+            return _write(rec, store, key)
         name = "sdi-ev-" + secrets.token_hex(6)
         scratch = os.path.join(snap, "scratch")
         os.makedirs(scratch, mode=0o700)
@@ -273,13 +278,12 @@ def run_reproduction(req: Request, repo: str, store: str, run_id: str, sandbox: 
                           "source_mount": "ro", "env": "allowlist:HOME only", "argv": [c for c in cmd[: cmd.index("-v")]]}
         rec["started_at"] = _now()
         out = err = b""
-        try:
-            p = subprocess.run(cmd, capture_output=True, timeout=timeout)
-            out, err, rec["exit_status"] = p.stdout[:MAX_OUTPUT], p.stderr[:MAX_OUTPUT], p.returncode
-        except subprocess.TimeoutExpired as e:
-            rec["timed_out"] = True
+        rc, out, err, timed, truncated = X.run_bounded(cmd, timeout, MAX_OUTPUT)
+        rec["exit_status"], rec["timed_out"] = rc, timed
+        if truncated:
+            rec["output_truncated"] = True
+        if timed:  # the docker client dying does not stop the container: kill it by name as well
             subprocess.run([sb.binary, "kill", name], capture_output=True, timeout=30)
-            out, err = (e.stdout or b"")[:MAX_OUTPUT], (e.stderr or b"")[:MAX_OUTPUT]
         rec["completed_at"] = _now()
         di = subprocess.run([sb.binary, "image", "inspect", "--format", "{{.Id}}", sb.image], capture_output=True, text=True, timeout=30)
         rec["container_image_digest"] = di.stdout.strip() if di.returncode == 0 else ""

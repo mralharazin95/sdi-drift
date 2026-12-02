@@ -44,10 +44,53 @@ def sanitized_env(extra: Optional[Dict[str, str]] = None, source: Optional[Dict[
     return {k: v for k, v in out.items() if not any(h in k.upper() for h in SECRET_HINTS)}
 
 
+# Strict execution-policy model. The command line is parsed, not substring-matched: only allowlisted options are accepted, every
+# option takes its value as the next token (no `--opt=value` forms, which hide conflicts), singleton options may appear once, and
+# the security options have exactly one accepted value. Anything else is rejected, so a later duplicate cannot override an earlier
+# safe value (Docker uses the last occurrence) and new dangerous flags are refused by default.
+_VALUE_OPTS = {"--name": None, "--pull": {"never"}, "--network": {"none"}, "--cap-drop": {"ALL"}, "--security-opt": {"no-new-privileges"},
+               "--pids-limit": None, "--memory": None, "--cpus": None, "--tmpfs": None, "-u": None, "-e": None, "-v": None, "-w": None}
+_FLAG_OPTS = {"--rm", "--read-only"}
+_MULTI_OK = {"--tmpfs", "-e", "-v"}
+
+
+def policy_check(argv: List[str]) -> List[str]:
+    bad: List[str] = []
+    a = list(argv)
+    if len(a) < 3 or a[1] != "run":
+        return ["not a docker run command"]
+    seen: Dict[str, int] = {}
+    i = 2
+    while i < len(a) and a[i].startswith("-"):
+        o = a[i]
+        if o in _FLAG_OPTS:
+            seen[o] = seen.get(o, 0) + 1
+            i += 1
+            continue
+        if o in _VALUE_OPTS:
+            if i + 1 >= len(a):
+                bad.append(f"option {o} has no value")
+                break
+            v = a[i + 1]
+            allowed = _VALUE_OPTS[o]
+            if allowed is not None and v not in allowed:
+                bad.append(f"option {o} value {v!r} is not permitted")
+            seen[o] = seen.get(o, 0) + 1
+            if seen[o] > 1 and o not in _MULTI_OK:
+                bad.append(f"option {o} is given more than once")
+            i += 2
+            continue
+        bad.append(f"option {o.split('=')[0]} is not in the execution policy allowlist")
+        i += 1 if "=" in o or o in _FLAG_OPTS else 1
+    if seen.get("--read-only", 0) != 1:
+        bad.append("--read-only must be given exactly once")
+    return bad
+
+
 def lint_docker_argv(argv: List[str]) -> List[str]:
     """Reasons a `docker run` command line is NOT acceptable for untrusted code (empty list = acceptable).
     Checks the requested configuration only."""
-    bad: List[str] = []
+    bad: List[str] = list(policy_check(argv))
     a = list(argv)
     if "run" not in a:
         return ["not a docker run command"]
@@ -97,6 +140,59 @@ def lint_docker_argv(argv: List[str]) -> List[str]:
     return bad
 
 
+def run_bounded(argv: List[str], timeout: int, max_bytes: int = 1 << 20, env: Optional[Dict[str, str]] = None, cwd: Optional[str] = None):
+    """Run argv (no shell) in its own session with bounded streaming capture. Each stream keeps at most `max_bytes`; the rest is
+    read and discarded so the child never blocks and memory stays bounded. On timeout or when output exceeds twice the cap's
+    flood limit the whole process group is killed. Returns (returncode, stdout, stderr, timed_out, truncated)."""
+    import signal
+    import threading
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, env=env, cwd=cwd, start_new_session=True)
+    bufs = {"out": bytearray(), "err": bytearray()}
+    state = {"truncated": False, "flood": False}
+    flood_limit = max_bytes * 64
+
+    def pump(stream, key):
+        total = 0
+        while True:
+            chunk = stream.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            room = max_bytes - len(bufs[key])
+            if room > 0:
+                bufs[key] += chunk[:room]
+            if total > max_bytes:
+                state["truncated"] = True
+            if total > flood_limit:
+                state["flood"] = True
+                _kill_group(proc)
+                break
+
+    def _kill_group(pr):
+        try:
+            os.killpg(pr.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+
+    ts = [threading.Thread(target=pump, args=(proc.stdout, "out"), daemon=True), threading.Thread(target=pump, args=(proc.stderr, "err"), daemon=True)]
+    for t in ts:
+        t.start()
+    timed_out = False
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+    # whether or not the main process ended, nothing in its group may outlive the run
+    _kill_group(proc)
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass
+    for t in ts:
+        t.join(timeout=5)
+    return proc.returncode, bytes(bufs["out"]), bytes(bufs["err"]), timed_out or state["flood"], state["truncated"]
+
+
 PROBE_SCRIPT = r'''
 import json, os, socket
 r = {}
@@ -144,6 +240,7 @@ def probe_sandbox(docker_prefix: List[str], image_args: List[str], timeout: int 
     check what the container actually got. Fails closed: any error means not ok."""
     import json
     try:
+        # the probe script is trusted code that prints a few lines, so plain capture is fine here (target code uses run_bounded)
         p = subprocess.run(docker_prefix + image_args + ["python", "-c", PROBE_SCRIPT], capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError) as e:
         return False, [f"probe could not run: {type(e).__name__}"], {}
