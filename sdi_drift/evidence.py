@@ -173,7 +173,7 @@ FSIZE_LIMIT = 8 << 20
 _PIN_RE = re.compile(r"^(?:[A-Za-z0-9._/:-]+@)?(sha256:[0-9a-f]{64})$")
 
 
-def snapshot_tree(src: str, dst: str, readable_by_others: bool = False) -> List[str]:
+def snapshot_tree(src: str, dst: str, readable_by_others: bool = False, exclude=None) -> List[str]:
     """Copy `src` to `dst` without ever following a symlink. Only regular files and directories are copied; symlinks, hard-linked
     files, sockets, devices and FIFOs are left out and returned as a list so the evidence record states what the sandbox did not see.
     Modes are set on the new copies only (never on anything reachable through a link). Fails closed past MAX_SNAPSHOT_FILES."""
@@ -190,6 +190,9 @@ def snapshot_tree(src: str, dst: str, readable_by_others: bool = False) -> List[
             for e in sorted(it, key=lambda x: x.name):
                 r = os.path.join(rel, e.name) if rel else e.name
                 if r == ".git" or r.startswith(".git" + os.sep):
+                    continue
+                if exclude is not None and exclude(r):
+                    excluded.append(r)
                     continue
                 st = e.stat(follow_symlinks=False)
                 if stat.S_ISDIR(st.st_mode):
