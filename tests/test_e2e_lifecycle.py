@@ -62,7 +62,7 @@ def run_isolated(repo, script):
         isolated = "bwrap:no-network,ro-source"
     else:
         argv, isolated = [PY, os.path.join(repo, script)], "none"
-    r = subprocess.run(argv, capture_output=True, timeout=60, cwd=repo)
+    r = subprocess.run(argv, capture_output=True, timeout=60, cwd=repo, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))   # never dirty the checkout (matters without bwrap)
     return r.returncode, r.stdout, isolated
 
 

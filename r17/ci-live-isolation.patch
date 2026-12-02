@@ -1,0 +1,21 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 6c7e04d..6683fca 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -14,6 +14,16 @@ jobs:
+         with:
+           python-version: ${{ matrix.python }}
+       - run: python -m unittest discover -s tests -v
++  live-isolation:
++    # R-17 reference isolation acceptance tests with REAL bubblewrap namespaces (dummy credentials, harmless fixtures). Fails if any test is skipped.
++    runs-on: ubuntu-22.04
++    steps:
++      - uses: actions/checkout@v4
++      - run: sudo apt-get update && sudo apt-get install -y bubblewrap
++      - run: bwrap --unshare-all --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --proc /proc --dev /dev /usr/bin/true
++      - run: |
++          python3 -m unittest tests.test_r17_isolation tests.test_e2e_lifecycle -v 2>&1 | tee /tmp/iso.log
++          ! grep -q "skipped" /tmp/iso.log
+   dogfood:
+     # the tool's own code is scanned with Bandit; medium and high findings fail the build
+     runs-on: ubuntu-latest
