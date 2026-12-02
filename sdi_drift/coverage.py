@@ -85,16 +85,31 @@ def check_against_architecture(ledger: Dict, arch: Dict) -> List[str]:
     return errs
 
 
+CWE_CLASS = {89: "sql-injection", 564: "sql-injection", 78: "command-injection", 77: "command-injection", 94: "code-injection", 95: "code-injection",
+             502: "unsafe-deserialization", 22: "path-traversal", 23: "path-traversal", 73: "path-traversal", 918: "ssrf", 1336: "template-injection",
+             94.1: "template-injection", 287: "authentication-authorization", 306: "authentication-authorization", 862: "authentication-authorization",
+             863: "authentication-authorization", 285: "authentication-authorization", 639: "authentication-authorization", 798: "authentication-authorization"}
+
+
 def associate(candidate: Dict, ledger: Dict) -> List[str]:
-    """Stable candidate-to-unit association: units whose entry point is in the candidate's file, narrowed by function when it names one."""
-    comp = str(candidate.get("affected_component", ""))
+    """Stable candidate-to-unit association by the actual affected component (file, narrowed by function when the candidate names one; the
+    candidate's own file when no component is given) and by attack class (narrowed to units of the class its CWE belongs to when such units
+    exist for that component)."""
+    comp = str(candidate.get("affected_component") or candidate.get("file") or "")
     f, _, fn = comp.partition(":")
     out = []
     for u in ledger.get("units", []):
         ufile, _, ufn = str(u.get("entry_point", "")).partition(":")
         if ufile == f and (not fn or fn == ufn or not ufn):
-            out.append(u["id"])
-    return sorted(out)
+            out.append(u)
+    cwe = str(candidate.get("cwe", ""))
+    try:
+        cls = CWE_CLASS.get(int(cwe.split("-", 1)[1])) if cwe.upper().startswith("CWE-") else None
+    except ValueError:
+        cls = None
+    if cls and any(u.get("attack_class") == cls for u in out):
+        out = [u for u in out if u.get("attack_class") == cls]
+    return sorted(u["id"] for u in out)
 
 
 def link_candidates(ledger: Dict, candidates: List[Dict]) -> List[str]:
