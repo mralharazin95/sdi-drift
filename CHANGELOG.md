@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased (Stage 3, partial)
+- `sdi_drift/audit.py`, commands `recon`, `coverage`, `audit-plan`; 23 hunting playbooks; coverage ledger validator and critic; profiles and budget gate; candidate validation rules. No agent orchestration yet (plans say prompts-only). ADR 0003.
+
 ## Unreleased (Stage 2, execution profiles)
 - `sdi_drift/execprofile.py`: profiles source-only / sandboxed / strict, docker command lint, live sandbox probe, env sanitizing, safe artifact export. Evidence runner uses them; verifier re-checks. See `docs/adr/0002-execution-profiles.md`.
 
