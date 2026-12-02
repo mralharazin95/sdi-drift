@@ -348,8 +348,32 @@ def approval_path(store: str, test_file_hash: str, fingerprint: str) -> str:
     return os.path.join(store, "approvals", hashlib.sha256((test_file_hash + "|" + fingerprint).encode()).hexdigest()[:40] + ".json")
 
 
+def _bind_invocation(run_metadata: str, invocation_id: str, discovered_invocation_id: str) -> Dict:
+    """R-07: bind the reviewer identity to a real orchestrator invocation record. The approval is accepted only if `invocation_id` is a
+    successful, non-simulated invocation in the run log, is not the discoverer's invocation, and is a validator/verifier role. The log
+    is a plain file the orchestrator wrote: this stops a typed-in reviewer name, it does not stop someone who can rewrite the log."""
+    try:
+        with open(run_metadata, encoding="utf-8") as fh:
+            meta = json.load(fh)
+    except (OSError, ValueError):
+        raise PermissionError("run metadata is unreadable")
+    inv = {str(e.get("invocation_id")): e for e in (meta.get("invocations") or []) if isinstance(e, dict) and e.get("invocation_id")}
+    e = inv.get(invocation_id)
+    if not invocation_id or e is None:
+        raise PermissionError("the reviewer invocation id is not in the run log")
+    if not e.get("ok") or e.get("simulated"):
+        raise PermissionError("the reviewer invocation did not succeed or is simulated")
+    if not str(e.get("role", "")).startswith(("validator", "verifier", "critic", "final")):
+        raise PermissionError("the invocation was not a validator/verifier/critic role")
+    if invocation_id == discovered_invocation_id or (discovered_invocation_id and discovered_invocation_id not in inv):
+        raise PermissionError("the reviewer invocation must differ from the discoverer's and the latter must be in the run log")
+    return {"reviewer_invocation": {"invocation_id": invocation_id, "role": e.get("role"), "adapter": e.get("adapter"), "model": e.get("model"),
+            "output_sha256": e.get("output_sha256")}, "run_metadata_sha256": sha256_file(run_metadata)}
+
+
 def create_approval(store: str, key: bytes, repo: str, run_id: str, fingerprint: str, test_file: str,
-                    reviewer_id: str, discovered_by: str, invocation_id: str = "") -> Dict:
+                    reviewer_id: str, discovered_by: str, invocation_id: str = "", run_metadata: str = "",
+                    discovered_invocation_id: str = "") -> Dict:
     if not key:
         raise PermissionError("approvals must be signed: configure an evidence key")
     if not reviewer_id.strip() or reviewer_id.strip() == (discovered_by or "").strip():
@@ -357,8 +381,11 @@ def create_approval(store: str, key: bytes, repo: str, run_id: str, fingerprint:
     bad = validate_request(Request("python", test_file, fingerprint), os.path.realpath(repo))
     if bad:
         raise PermissionError("; ".join(bad))
+    binding = {}
+    if run_metadata:
+        binding = _bind_invocation(run_metadata, invocation_id, discovered_invocation_id)
     th = sha256_file(os.path.join(repo, test_file))
-    rec = {"schema": APPROVAL_SCHEMA, "audit_run_id": run_id, "finding_fingerprint": fingerprint, "test_file": test_file,
+    rec = {"schema": APPROVAL_SCHEMA, **binding, "audit_run_id": run_id, "finding_fingerprint": fingerprint, "test_file": test_file,
            "test_file_hash": th, "commit_sha": git_head(os.path.realpath(repo)), "reviewer_id": reviewer_id, "discovered_by": discovered_by,
            "invocation_id": invocation_id, "approved_at": _now()}
     rec["signature"] = sign(rec, key)
