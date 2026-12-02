@@ -145,7 +145,10 @@ class RealDaemon(unittest.TestCase):
         self.assertTrue(r.ok, (r.error, ad.last_validation))
         res = json.loads(r.text.split("RESULT", 1)[1])
         self.assertEqual((res["write_source"], res["create_in_source"], res["write_root"]), ("denied", "denied", "denied"), res)
-        self.assertFalse(res["store_visible"]); self.assertEqual(res["key_env"], ["SDI_TEST_PROVIDER_KEY"]); self.assertNotEqual(res["uid"], 0)
+        self.assertFalse(res["store_visible"]); 
+        baked = {e.split("=", 1)[0] for e in json.loads(subprocess.run(["docker", "image", "inspect", "--format", "{{json .Config.Env}}", iid], capture_output=True, text=True).stdout or "[]")}
+        self.assertEqual([k for k in res["key_env"] if k not in baked], ["SDI_TEST_PROVIDER_KEY"])  # only the approved provider variable was injected; the image's own defaults are not host leakage
+         self.assertNotEqual(res["uid"], 0)
         self.assertEqual(ad.last_validation["failures"], [])
         self.assertEqual(open(os.path.join(ws, "app.py")).read(), "x = 1\n")
 
