@@ -29,7 +29,7 @@ jobs:
       - name: Mandatory isolation, proxy, TLS, registry and E2E tests
         shell: bash
         run: |
-          set -uo pipefail
+          set +e -u -o pipefail
           python3 -m unittest tests.test_r17_isolation tests.test_r17_proxy tests.test_replay_registry tests.test_e2e_lifecycle -v > /tmp/iso.log 2>&1
           rc=$?
           cat /tmp/iso.log
