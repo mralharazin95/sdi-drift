@@ -26,7 +26,20 @@ Source of the review list: the 2026-12-02 consolidated review (PRs #1-#5). Rows 
 
 ## Complete item register (104 items, 2026-12-02 21:50)
 
-Overall P0 classification: IMPLEMENTED - PENDING VERIFICATION. Not CLOSED, not VERIFIED. GitHub Actions had a major outage on 2026-12-02 after 18:37 UTC, so no workflow has run on the latest tips. Rows R-01 to R-04 above carry earlier green runs on older tips only.
+Overall P0 classification: IMPLEMENTED - CI GREEN ON ALL FIVE TIPS, PENDING INDEPENDENT REVIEW. Not CLOSED. GitHub Actions had an outage on 2026-12-02 after 18:37 UTC; the runs below completed after it recovered.
+
+### CI evidence (exact branch tips, workflow run URLs)
+
+| Branch | Tip | Push run | Tests (3.9/3.10/3.11/3.12) | dogfood (Bandit) | live-tools / live-semgrep |
+|---|---|---|---|---|---|
+| stage0-1 | ae1fe90 | https://github.com/mralharazin95/sdi-drift/actions/runs/46940814760 (PR run 46940825790) | 163 run, 0 failed, 5 skipped, all 4 versions | No issues identified | success / success |
+| stage2 | 5b7772d | https://github.com/mralharazin95/sdi-drift/actions/runs/46942150344 (PR run 46942254455) | 193 run, 0 failed, 5 skipped | No issues identified | success / success |
+| stage3 | 41599a1 | https://github.com/mralharazin95/sdi-drift/actions/runs/46942164605 (PR run 46946352600) | 206 run, 0 failed, 5 skipped | No issues identified | success / success |
+| stage3b | 3e40b7a | https://github.com/mralharazin95/sdi-drift/actions/runs/46947054300 (PR run 46945695645) | 239 run, 0 failed, 5 skipped | No issues identified | success / success |
+| stage4 | 995a6a1 | https://github.com/mralharazin95/sdi-drift/actions/runs/46947334661 (PR run 46947301117) | 260 run, 0 failed, 5 skipped | No issues identified | success / success |
+
+Real versus synthetic: RealDocker (stage2) and RealDaemon (stage3b) tests execute against a real Docker daemon in CI; they were the tests that found the image-baked-env false positive (failed on 18:29 to 18:37 UTC runs, fixed in 5b7772d and 24b4da7/3e40b7a). The 5 skips in CI are tests that need tools not present on the runner; the extra local skips are the Docker tests. Tests named SYNTHETIC use mocks or hand-built inspect documents and prove policy logic only. The assessment-binding tests use a synthetic evidence record signed with a test key. No real coding agent was run (R-17).
+A docs-only commit (this tracker) follows 995a6a1 on stage4; its own CI run is checked separately in the closure report.
 
 Each row maps a numbered correction of the consolidated review. Priority follows the review work order (P0 evidence trust, isolation, storage, filesystem, assessment evidence; P1 audit correctness, orchestration, scanner provenance, real integration; P2 deeper profiles, parallelism, extra standards). Reproduction status: REPRODUCED = a script or test showed the defect before the fix; UNTESTED = never run against the old code. Fix commits are short SHAs on the owning branch (see merge-forward in the closure report). VERIFIED requires a regression test, green CI on the branch tip and a before/after reproduction; unit tests alone never qualify.
 
@@ -46,7 +59,7 @@ Each row maps a numbered correction of the consolidated review. Priority follows
 | PR1.12 | P0 | evidence.py, findings.py, cli.py | before-state recorded in R-04 row | 6fdfdb9 | RealDocker.test_genuine_sandboxed_reproduction | tip CI table below | PARTIAL | Strict requires a key and signed records; unsigned local evidence is accepted only outside strict | none |
 | PR1.13 | P0 | evidence.py, findings.py, cli.py | no before-state script (new capability or not yet taken up) | c30627e | load_key tests | tip CI table below | PARTIAL | Rotation and per-run key derivation are not implemented | none |
 | PR1.14 | P0 | evidence.py, findings.py, cli.py | not started |  |  |  | OPEN | Not specifically audited this round. R-13a covers one malformed-field class (non-list evidence) | none |
-| PR2.1 | P0 | execprofile.py, evidence.py | before-state recorded in R-01 row | e88da3a | SnapshotSafety (2 tests) | tip CI table below | FIXED - PENDING VERIFICATION (was green on earlier tips; must be rerun on the latest tip) | Verified for the evidence snapshot only; the fix loop and agent workspace copies are separate rows (PR4.1) | none |
+| PR2.1 | P0 | execprofile.py, evidence.py | before-state recorded in R-01 row | e88da3a | SnapshotSafety (2 tests) | tip CI table below | VERIFIED (real-daemon CI test, green on tip) | Verified for the evidence snapshot only; the fix loop and agent workspace copies are separate rows (PR4.1) | none |
 | PR2.2 | P0 | execprofile.py, evidence.py | before-state recorded in R-01 row | e88da3a eb3c8b8 | SnapshotSafety, Export | tip CI table below | PARTIAL | Snapshot and export reviewed and fixed; fix-loop and agent copies are covered by PR4.1; no full audit of every traversal was done | none |
 | PR2.3 | P0 | execprofile.py, evidence.py | before-state recorded in R-09 row | 679ec98 eb3c8b8 | StrictPolicyModel, QuotaAndPolicyValues | tip CI table below | FIXED - PENDING VERIFICATION | Allowlist model; a new Docker option is rejected until added | none |
 | PR2.4 | P0 | execprofile.py, evidence.py | before-state recorded in R-09 row | 679ec98 eb3c8b8 | StrictPolicyModel, QuotaAndPolicyValues | tip CI table below | FIXED - PENDING VERIFICATION | Allowlist model; a new Docker option is rejected until added | none |
@@ -63,7 +76,7 @@ Each row maps a numbered correction of the consolidated review. Priority follows
 | PR2.15 | P0 | execprofile.py, evidence.py | no before-state script (new capability or not yet taken up) | eb3c8b8 | Export (test_execprofile) | tip CI table below | FIXED - PENDING VERIFICATION | Descriptor-based no-follow export with allowlist, non-recursive default; tested on Linux only | none |
 | PR2.16 | P0 | execprofile.py, evidence.py | no before-state script (new capability or not yet taken up) | 6fdfdb9 | SnapshotSafety | tip CI table below | PARTIAL | Snapshot hash is recorded and rechecked; coverage of every race is not proven | none |
 | PR2.17 | P0 | execprofile.py, evidence.py | no before-state script (new capability or not yet taken up) | eb3c8b8 | Probe tests; RealDocker.test_isolation_assumptions_hold_in_a_real_container | tip CI table below | FIXED - PENDING VERIFICATION | Probe uses the same pinned image; a malicious image could lie to the probe, so the effective inspect from the daemon is the primary check | none |
-| PR2.18 | P0 | execprofile.py, evidence.py | before-state recorded in R-04 row | 6fdfdb9 eb3c8b8 | RealDocker (3 tests, real daemon, CI only) | tip CI table below | FIXED - PENDING VERIFICATION (was green on earlier tips; must be rerun on the latest tip) | Runs only in CI; not run locally | none |
+| PR2.18 | P0 | execprofile.py, evidence.py | before-state recorded in R-04 row | 6fdfdb9 eb3c8b8 | RealDocker (3 tests, real daemon, CI only) | tip CI table below | VERIFIED (real-daemon CI test, green on tip) | Runs only in CI; not run locally | none |
 | PR3.1 | P1 | audit.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
 | PR3.2 | P1 | audit.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
 | PR3.3 | P1 | audit.py | not started |  |  |  | OPEN | Not started in the P0 pass | P0 closure |
