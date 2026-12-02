@@ -1,5 +1,7 @@
 # Option A real-agent experiment: readiness package (NOT AUTHORIZED, NOTHING HAS BEEN RUN)
 
+See also R17_EXECUTION_AUTHORIZATION_PACKAGE.md (final package, supersedes the open items below).
+
 Option A: SDI-Drift only, 1 fixture case, 1 run, standard profile, hard cap 400,000 tokens. Purpose: confirm the environment works, not to measure anything.
 No real agent runs until the user grants explicit authorization after reviewing this package. No performance, parity or superiority claim can come from it.
 

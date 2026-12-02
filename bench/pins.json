@@ -27,6 +27,47 @@
       "SDI-Drift extras (verified repair, drift) have no counterpart there and are excluded from audit comparisons."
     ]
   },
-  "sdi_drift": {"commit": "PIN AT RUN TIME (stage4 tip)", "profile": "standard"},
-  "unpinned_operator_decisions": ["model id and version", "provider", "agent CLI and version", "scanner versions", "container image digests", "fixture repositories and revisions"]
+  "sdi_drift": {
+    "commit": "PIN AT RUN TIME (stage4 tip)",
+    "profile": "standard"
+  },
+  "unpinned_operator_decisions": [
+    "agent CLI and version (if a CLI agent is used instead of the proxy path)",
+    "scanner versions",
+    "container image digests"
+  ],
+  "option_a": {
+    "provider": "Anthropic",
+    "model_id": "claude-sonnet-5-5",
+    "model_name": "Claude Sonnet 5.5",
+    "model_id_source": "https://platform.claude.com/docs/en/about-claude/models/overview (fetched 2026-12-03; 'Every Claude model ID is a pinned snapshot')",
+    "pricing_source": "https://platform.claude.com/docs/en/about-claude/pricing (fetched 2026-12-03)",
+    "list_prices_usd_per_mtok": {
+      "input": 2.0,
+      "output": 10.0,
+      "cache_write_5m": 2.5,
+      "cache_write_1h": 4.0,
+      "cache_read": 0.1,
+      "us_only_inference_multiplier": 1.1
+    },
+    "policy_prices_used": {
+      "input_per_mtok": 4.0,
+      "output_per_mtok": 10.0,
+      "cost_multiplier": 1.1,
+      "why": "input priced at the highest input-side rate (1h cache write) and all spend x1.1 (US-only), so the policy over-estimates rather than under-estimates"
+    },
+    "fixture": {
+      "path": "bench/fixtures/ledgerlite",
+      "tree_sha256": "577e7f93fa8041de9263d13f60ea66ce8bfad5f896fd4d385b46c0a411514fbb",
+      "ground_truth": "bench/ground_truth/ledgerlite.json (outside the fixture, never given to an agent)"
+    },
+    "limits": {
+      "max_total_tokens": 400000,
+      "max_total_usd": 10.0,
+      "max_invocations_api_calls": 150,
+      "profile": "standard",
+      "runs": 1
+    },
+    "status": "NOT AUTHORIZED. Nothing has been run. The operator must re-check model id and prices immediately before any run."
+  }
 }

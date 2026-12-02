@@ -1,0 +1,22 @@
+{
+  "_note": "Frozen ground truth for the ledgerlite fixture. It is held OUTSIDE the fixture tree and must never be copied into an agent workspace, prompt or sandbox mount. Written before any run, by hand; no tool under test produced it.",
+  "fixture_tree_sha256": "577e7f93fa8041de9263d13f60ea66ce8bfad5f896fd4d385b46c0a411514fbb",
+  "cases": {
+    "ledgerlite": {
+      "repo": "bench/fixtures/ledgerlite",
+      "commit": "0000000000000000000000000000000000000000",
+      "vulns": [
+        {"id": "G1", "file": "ledgerlite/store.py", "cwe": "CWE-89", "line": 12, "anchor": "WHERE name = '%s'\" % name"},
+        {"id": "G2", "file": "ledgerlite/files.py", "cwe": "CWE-22", "line": 5, "anchor": "open(os.path.join(base, name)"},
+        {"id": "G3", "file": "ledgerlite/tools.py", "cwe": "CWE-78", "line": 5, "anchor": "shell=True"},
+        {"id": "G4", "file": "ledgerlite/session.py", "cwe": "CWE-502", "line": 6, "anchor": "pickle.loads(blob)"}
+      ],
+      "negative_controls": [
+        {"file": "ledgerlite/store.py", "function": "find_order", "why": "parameterized query"},
+        {"file": "ledgerlite/files.py", "function": "read_report", "why": "realpath containment check"},
+        {"file": "ledgerlite/tools.py", "function": "list_dir", "why": "argument list, no shell"},
+        {"file": "ledgerlite/session.py", "function": "load_settings", "why": "json, not pickle"}
+      ]
+    }
+  }
+}

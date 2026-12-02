@@ -48,3 +48,19 @@ Extras kept: evidence signing, repair gates, SDI drift measurement. All remain E
 
 ## Update 2026-12-03 (second round)
 Still no parity claim; the controlled comparison is prepared (bench/METHODOLOGY.md, bench/harness.py) and NOT run. New since the last update: positive-assertion re-verification of repairs, authenticated repair provenance, decision-time evidence revalidation, a reproducible isolation reference with acceptance tests, and a scoring harness that separates scanner-only from agent results and shared capabilities from SDI-Drift extras (verified remediation, SDI drift, continuous regression). Capabilities still unexercised with a real agent: every AI-driven stage.
+
+## Mapping to the pinned Cloudflare skill (commit c1c8a8c1471069fb0e188eeaff69b8e8db6564a8, 2026-12-03)
+Source: https://github.com/cloudflare/security-audit-skill (MIT). Statement of status only; no parity is claimed and no comparison has been run.
+
+| Pinned artifact / phase | SDI-Drift counterpart | Status |
+|---|---|---|
+| Phase 1 reconnaissance (architecture.md, coverage-ledger.json) | arch.py, coverage.py (sdi-drift recon, coverage) | PARTIAL: Python-centric; our ledger format is not the pinned `coverage-ledger.json` format and is NOT validated by the pinned `validate-coverage-ledger.cjs` |
+| Phase 2 coverage-led hunting with 14 companion class files | data/hunting_playbooks.json (23 playbooks), orchestrate hunter waves | PARTIAL: playbook coverage is not content-equivalent to the pinned class files; no detection measurement |
+| Phase 3 candidate validation by a fresh verifier | orchestrate validator role, strict schema | PARTIAL: simulated only |
+| Phase 4 structured output validated against report-schema.json | sdi-findings/1 and `sdi-drift validate` | NOT COMPATIBLE: different schema; there is no exporter to the pinned report-schema.json and the pinned `validate-findings.cjs` has not been run on our output |
+| Phase 5 independent record verification | final verifier role | PARTIAL: simulated only |
+| Phase 6 REPORT.md / FINDINGS-DETAIL.md / NEEDS-VALIDATION.md | REPORT.md, SARIF, HTML | PARTIAL: different file set and structure |
+| Budget as a maximum number of agent invocations with reserve gates | audit.py Budget, budget_gate | IMPLEMENTED (similar idea; token/USD enforcement added in NEW-15/16 at the proxy) |
+| Agent-neutral skill installed by a skills CLI | skills/sdi-drift, skills/sdi-drift-audit, skills/install.py | PREPARED (structural tests only) |
+
+"Implement the full core functionality" is therefore NOT complete: the open work is (1) a findings/ledger exporter and a run of the pinned validators on our output, (2) content review of playbooks against the 14 pinned class files, (3) report file set. These need a design decision (compatibility layer or native equivalent) and are not started.
