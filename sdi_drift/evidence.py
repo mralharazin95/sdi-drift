@@ -303,6 +303,63 @@ def _write(rec: Dict, store: str, key: Optional[bytes]) -> Dict:
     return rec
 
 
+# ---------------------------------------------------------------- reviewed assertions
+# The test that produced the outcome line is written by the same party that proposes the finding, so a printed marker proves nothing
+# about the vulnerability: a test that only prints it passes the base verifier. `require_review` additionally demands a signed
+# approval of that exact test (by hash), for that finding and revision, made by a reviewer different from the discoverer through
+# the trusted `approve-test` command. This does not prove the reviewer was right; it makes the human or independent-agent
+# judgement an explicit, signed, replay-bound record instead of an implicit assumption.
+APPROVAL_SCHEMA = "sdi-test-approval/1"
+
+
+def approval_path(store: str, test_file_hash: str, fingerprint: str) -> str:
+    return os.path.join(store, "approvals", hashlib.sha256((test_file_hash + "|" + fingerprint).encode()).hexdigest()[:40] + ".json")
+
+
+def create_approval(store: str, key: bytes, repo: str, run_id: str, fingerprint: str, test_file: str,
+                    reviewer_id: str, discovered_by: str, invocation_id: str = "") -> Dict:
+    if not key:
+        raise PermissionError("approvals must be signed: configure an evidence key")
+    if not reviewer_id.strip() or reviewer_id.strip() == (discovered_by or "").strip():
+        raise PermissionError("the reviewer must be a different identity from the discoverer")
+    bad = validate_request(Request("python", test_file, fingerprint), os.path.realpath(repo))
+    if bad:
+        raise PermissionError("; ".join(bad))
+    th = sha256_file(os.path.join(repo, test_file))
+    rec = {"schema": APPROVAL_SCHEMA, "audit_run_id": run_id, "finding_fingerprint": fingerprint, "test_file": test_file,
+           "test_file_hash": th, "commit_sha": git_head(os.path.realpath(repo)), "reviewer_id": reviewer_id, "discovered_by": discovered_by,
+           "invocation_id": invocation_id, "approved_at": _now()}
+    rec["signature"] = sign(rec, key)
+    os.makedirs(os.path.join(store, "approvals"), mode=0o755, exist_ok=True)
+    _write_file(approval_path(store, th, fingerprint), json.dumps(rec, indent=2, sort_keys=True).encode())
+    return rec
+
+
+def check_approval(store_real: str, rec: Dict, fingerprint: str, run_id: str, key: Optional[bytes]) -> List[str]:
+    why: List[str] = []
+    if not key:
+        return ["a reviewed-assertion check needs the evidence key"]
+    p = approval_path(store_real, str(rec.get("test_file_hash")), fingerprint)
+    if os.path.islink(p) or not os.path.isfile(p):
+        return ["no signed review approval exists for this test and finding; a printed outcome alone is not accepted"]
+    try:
+        with open(p, encoding="utf-8") as fh:
+            a = json.load(fh)
+    except (OSError, ValueError):
+        return ["review approval is not valid JSON"]
+    if not isinstance(a, dict) or a.get("schema") != APPROVAL_SCHEMA:
+        return ["review approval has an unsupported schema"]
+    if not hmac.compare_digest(str(a.get("signature", "")), sign(a, key)):
+        why.append("review approval signature does not verify")
+    for k, want in (("audit_run_id", run_id), ("finding_fingerprint", fingerprint), ("test_file_hash", rec.get("test_file_hash")),
+                    ("commit_sha", rec.get("commit_sha"))):
+        if a.get(k) != want:
+            why.append(f"review approval does not match the evidence ({k})")
+    if not str(a.get("reviewer_id", "")).strip() or a.get("reviewer_id") == a.get("discovered_by"):
+        why.append("review approval has no independent reviewer identity")
+    return why
+
+
 # ---------------------------------------------------------------- verifier
 
 @dataclass
@@ -316,7 +373,7 @@ class Verdict:
 
 
 def verify_evidence(evidence_id: str, store: str, repo: str, run_id: str, fingerprint: str, strict: bool = False,
-                    key: Optional[bytes] = None, consumed: Optional[set] = None) -> Verdict:
+                    key: Optional[bytes] = None, consumed: Optional[set] = None, require_review: bool = False) -> Verdict:
     """Deterministic, fail-closed check of one evidence record. Every failure adds a reason; any reason => not ok.
     Nothing in the finding or candidate JSON is trusted: the record, hashes and artifacts are recomputed."""
     why: List[str] = []
@@ -427,6 +484,8 @@ def verify_evidence(evidence_id: str, store: str, repo: str, run_id: str, finger
             why.append("evidence signature does not verify")
     elif strict or key:
         why.append("a signed evidence record is required (strict policy or a configured key) and this one is unsigned")
+    if require_review:
+        why.extend(check_approval(store_real, rec, fingerprint, run_id, key))
     if consumed is not None:
         if evidence_id in consumed:
             why.append("evidence record was already used for another finding (replay)")

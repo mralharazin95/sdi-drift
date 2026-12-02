@@ -338,3 +338,40 @@ class ConsumptionBoundary(Fx):
         a, b = self.doc("ev-forged"), self.doc("ev-forged2", fid="z")
         m = F.merge_docs([a, b])
         self.assertTrue(all(f["verdict"] != "confirmed" for f in m["findings"]))
+
+
+class SemanticEvidence(Fx):
+    """Reproduced limitation: the test prints the outcome marker itself, so a test that only prints it passes the base verifier.
+    Review approval is what makes the claim a signed judgement about that exact test."""
+    KEY = b"k" * 32
+
+    def signed(self):
+        r = self.record(stdout=(E.OUTCOME_PREFIX + json.dumps({"fingerprint": FP, "outcome": "boundary_violated"}) + "\n").encode())
+        p = os.path.join(self.store, r["evidence_id"] + ".json")
+        rec = json.load(open(p)); rec["signature"] = E.sign(rec, self.KEY)
+        os.chmod(p, 0o644); json.dump(rec, open(p, "w")); os.chmod(p, 0o444)
+        return r
+
+    def test_marker_only_test_passes_base_but_not_review(self):
+        open(os.path.join(self.repo, "repro.py"), "w").write("print('%s' + '{\"fingerprint\": \"%s\", \"outcome\": \"boundary_violated\"}')\n" % (E.OUTCOME_PREFIX, FP))
+        git(self.repo, "add", "-A"); git(self.repo, "commit", "-qm", "forged marker")
+        r = self.signed()
+        self.assertTrue(self.verify(r, strict=True, key=self.KEY).ok)  # documented limit of the base verifier
+        self.assertRejected(self.verify(r, strict=True, key=self.KEY, require_review=True), "no signed review approval")
+
+    def test_approval_by_independent_reviewer_passes(self):
+        r = self.signed()
+        E.create_approval(self.store, self.KEY, self.repo, RUN, FP, "repro.py", "reviewer-2", "hunter-1", "inv-9")
+        self.assertTrue(self.verify(r, strict=True, key=self.KEY, require_review=True).ok)
+
+    def test_self_approval_refused(self):
+        with self.assertRaises(PermissionError):
+            E.create_approval(self.store, self.KEY, self.repo, RUN, FP, "repro.py", "same", "same")
+
+    def test_approval_for_other_test_or_unsigned_rejected(self):
+        r = self.signed()
+        E.create_approval(self.store, self.KEY, self.repo, RUN, FP, "repro.py", "reviewer-2", "hunter-1")
+        open(os.path.join(self.repo, "repro.py"), "w").write("print('changed')\n")  # test edited after approval
+        git(self.repo, "add", "-A"); git(self.repo, "commit", "-qm", "edit")
+        self.assertFalse(self.verify(r, strict=True, key=self.KEY, require_review=True).ok)
+        self.assertTrue(any("key" in x for x in E.check_approval(self.store, {"test_file_hash": "x"}, FP, RUN, None)))
