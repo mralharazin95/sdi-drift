@@ -607,3 +607,52 @@ class VerifiedDocTrust(Fx):
         self.assertIsInstance(m, F.VerifiedDoc)
         self.assertNotIsInstance(F.trusted_view(m), F.VerifiedDoc)
         json.dumps(F.trusted_view(m))
+
+
+class VerifiedDocFreshness(unittest.TestCase):
+    """NEW-07: integrity is not currency. Freshness and source-revision binding are policies, not properties of the HMAC."""
+    def setUp(self):
+        import tempfile, shutil
+        from sdi_drift import findings as F
+        self.F = F
+        self.repo = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, self.repo, True)
+        open(os.path.join(self.repo, "a.py"), "w").write("x = 1\n")
+        doc = {"schema": F.SCHEMA, "run": {"target": "t"}, "tools": [], "coverage_gaps": [], "metrics": {},
+               "findings": [{"id": "a", "tool": "t", "rule_id": "r", "cwe": "CWE-79", "file": "a.py", "message": "m", "severity": "HIGH",
+                             "verdict": "confirmed", "evidence": {"evidence_id": "ev-none", "evidence_status": "verified"}}]}
+        self.v, rep = F.enforce_evidence(doc, store=None, repo=self.repo, run_id="r1")
+        # no store: the confirmed entry is downgraded. Build a doc whose entry is genuinely confirmed by minting through the private token
+        # (same trust the controller has) to isolate the freshness policy from the evidence checks.
+        d = self.v.to_dict(); d["findings"][0]["verdict"] = "confirmed"
+        self.c = F.VerifiedDoc._mint(d, F._MINT)
+
+    def test_verification_binds_source_tree(self):
+        ver = self.v.to_dict()["_verification"]
+        self.assertEqual(ver["tree_hash"], self.F.tree_hash(os.path.realpath(self.repo))); self.assertEqual(ver["run_id"], "r1")
+
+    def test_fresh_view_keeps_confirmed_only_when_current(self):
+        self.assertEqual(self.F.fresh_view(self.c, self.repo)["findings"][0]["verdict"], "confirmed")
+
+    def test_source_change_after_verification_downgrades(self):
+        open(os.path.join(self.repo, "a.py"), "a").write("y = 2\n")
+        out = self.F.fresh_view(self.c, self.repo)["findings"][0]
+        self.assertEqual(out["verdict"], "needs_validation"); self.assertIn("source tree changed", out["evidence"]["validation_note"])
+
+    def test_stale_verification_downgrades(self):
+        real = self.F.time.monotonic
+        try:
+            self.F.time.monotonic = lambda: real() + self.F.SENSITIVE_MAX_AGE + 5
+            out = self.F.fresh_view(self.c, self.repo)["findings"][0]
+        finally:
+            self.F.time.monotonic = real
+        self.assertEqual(out["verdict"], "needs_validation"); self.assertIn("freshness policy", out["evidence"]["validation_note"])
+
+    def test_document_without_revision_binding_fails_sensitive_view(self):
+        d = self.c.to_dict(); d.pop("_verification")
+        nb = self.F.VerifiedDoc._mint(d, self.F._MINT)
+        self.assertEqual(self.F.fresh_view(nb, self.repo)["findings"][0]["verdict"], "needs_validation")
+        self.assertEqual(self.F.trusted_view(nb)["findings"][0]["verdict"], "confirmed")  # integrity-only view keeps old behaviour
+
+    def test_plain_dict_forging_a_binding_is_still_untrusted(self):
+        d = self.c.to_dict()
+        self.assertEqual(self.F.fresh_view(d, self.repo)["findings"][0]["verdict"], "needs_validation")
