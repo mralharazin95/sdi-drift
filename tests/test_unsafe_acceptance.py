@@ -42,7 +42,7 @@ class UnsafeAcceptanceTests(unittest.TestCase):
         py = sys.executable; out = os.path.join(self.t, "out")
         rc = main(["fix", "--repo", self.repo, "--scan-cmd", f"{py} {self.scanner} {{src}} {{out}}",
                    "--test-cmd", f"{py} tests/check.py", "--agent-cmd", f"{py} {self.agent(name)} {{src}}",
-                   "--max-rounds", "1", "--out", out, *extra])
+                   "--max-rounds", "1", "--sandbox", "off", "--out", out, *extra])
         rp = os.path.join(out, "fix-report.json")
         return rc, (json.load(open(rp)) if os.path.exists(rp) else {})
 

@@ -59,7 +59,7 @@ class FixTests(unittest.TestCase):
         py = sys.executable
         rc = main(["fix", "--repo", self.repo, "--scan-cmd", f"{py} {self.scanner} {{src}} {{out}}",
                    "--test-cmd", f"{py} tests/check.py", "--agent-cmd", f"{py} {self.agent(name)} {{src}}",
-                   "--max-rounds", str(rounds), "--out", self.out])
+                   "--max-rounds", str(rounds), "--sandbox", "off", "--out", self.out])
         return rc, json.load(open(os.path.join(self.out, "fix-report.json")))
 
     def branch_has_commit(self, res):
@@ -116,7 +116,7 @@ class FixTests(unittest.TestCase):
     def run_fix_rc(self, name):
         py = sys.executable
         return main(["fix", "--repo", self.repo, "--scan-cmd", f"{py} {self.scanner} {{src}} {{out}}", "--test-cmd", f"{py} tests/check.py",
-                     "--agent-cmd", f"{py} {self.agent(name)} {{src}}", "--out", self.out])
+                     "--agent-cmd", f"{py} {self.agent(name)} {{src}}", "--sandbox", "off", "--out", self.out])
 
     SEC = "import sys, os\nsys.path.insert(0, os.getcwd())\nimport app\nassert app.PASSWORD != 'hunter2'\n"
 
@@ -127,7 +127,7 @@ class FixTests(unittest.TestCase):
         subprocess.run(["git", "commit", "-qm", "sec test"], cwd=self.repo, check=True, capture_output=True)
         pb = os.path.join(self.t, "pr.md")
         rc = main(["fix", "--repo", self.repo, "--scan-cmd", f"{py} {self.scanner} {{src}} {{out}}", "--test-cmd", f"{py} tests/check.py",
-                   "--agent-cmd", f"{py} {self.agent(name)} {{src}}", "--max-rounds", "1", "--out", self.out,
+                   "--agent-cmd", f"{py} {self.agent(name)} {{src}}", "--max-rounds", "1", "--sandbox", "off", "--out", self.out,
                    "--security-test-cmd", extra or f"{py} tests/sec.py", "--pr-body", pb])
         rp = os.path.join(self.out, "fix-report.json")
         return rc, (json.load(open(rp)) if os.path.exists(rp) else {}), pb
@@ -152,7 +152,7 @@ class FixTests(unittest.TestCase):
     def test_pr_body_without_security_test_says_scanner_only(self):
         py = sys.executable; pb = os.path.join(self.t, "pr.md")
         rc = main(["fix", "--repo", self.repo, "--scan-cmd", f"{py} {self.scanner} {{src}} {{out}}", "--test-cmd", f"{py} tests/check.py",
-                   "--agent-cmd", f"{py} {self.agent('good')} {{src}}", "--max-rounds", "1", "--out", self.out, "--pr-body", pb])
+                   "--agent-cmd", f"{py} {self.agent('good')} {{src}}", "--max-rounds", "1", "--sandbox", "off", "--out", self.out, "--pr-body", pb])
         self.assertEqual(rc, 0); self.assertIn("scanner-only", open(pb).read())
 
 if __name__ == "__main__":

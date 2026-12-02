@@ -75,7 +75,7 @@ class FixV03(_Base):
         py = sys.executable
         rc, out = quiet(["fix", "--repo", self.repo, "--scan-cmd", f"{py} {self.scanner} {{src}} {{out}}",
                          "--test-cmd", f"{py} tests/check.py", "--agent-cmd", f"{py} {self.agent(name)} {{src}}",
-                         "--max-rounds", "1", "--out", self.out, *extra])
+                         "--max-rounds", "1", "--sandbox", "off", "--out", self.out, *extra])
         p = os.path.join(self.out, "fix-report.json")
         return rc, (json.load(open(p)) if os.path.exists(p) else None)
 

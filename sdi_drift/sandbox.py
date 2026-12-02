@@ -11,6 +11,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
@@ -33,9 +34,10 @@ class Sandbox:
             return argv
         uid = os.getuid() if hasattr(os, "getuid") else 1000
         gid = os.getgid() if hasattr(os, "getgid") else 1000
+        tmp = tempfile.gettempdir()  # the only writable place inside the container (a small tmpfs)
         return [self.binary, "run", "--rm", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                "--pids-limit", "256", "--memory", "1g", "--cpus", "2", "--read-only", "--tmpfs", "/tmp:rw,size=256m",
-                "-u", f"{uid}:{gid}", "-e", "HOME=/tmp", "-v", f"{workdir}:/work:rw", "-w", "/work", self.image] + argv
+                "--pids-limit", "256", "--memory", "1g", "--cpus", "2", "--read-only", "--tmpfs", f"{tmp}:rw,size=256m",
+                "-u", f"{uid}:{gid}", "-e", f"HOME={tmp}", "-v", f"{workdir}:/work:rw", "-w", "/work", self.image] + argv
 
 
 def docker_works(binary: str = "docker") -> Optional[str]:
