@@ -87,6 +87,8 @@ def _known_requirements(std: Dict, errs: List[str]):
         return None
     if sid == "owasp-asvs" and ver == "4.0.3":
         return {r["id"] if isinstance(r, dict) else str(r) for r in load_data("asvs403.json")["requirements"]}
+    if sid == "owasp-asvs" and ver == "5.0.0":
+        return {r["id"] for r in load_data("asvs500.json")["requirements"]}
     return None
 
 

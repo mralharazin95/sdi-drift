@@ -21,7 +21,7 @@ class Std(unittest.TestCase):
                 self.assertTrue(x.get(k), (x.get("name"), k))
             self.assertTrue(x["official_url"].startswith("https://"))
         asvs = [x for x in reg["standards"] if x["id"] == "owasp-asvs"][0]
-        self.assertIn("NOT mapped", asvs["used_in_code"])
+        self.assertIn("no CWE mapping imported", asvs["used_in_code"])  # P1.5: 5.0.0 data imported, honestly unmapped
 
 
 class Assess(unittest.TestCase):
@@ -211,3 +211,33 @@ class LiveIac(unittest.TestCase):
             run, fs = Trivy().run(self.d, wd, 600)
         self.assertEqual(run.status, "ok", run.note)
         self.assertTrue(any(f.category == "iac" for f in fs), "trivy config scan should flag the Dockerfile or the bucket")
+
+
+class Asvs5(unittest.TestCase):
+    def test_asvs5_data_provenance_and_shape(self):
+        d = standards.load_data("asvs500.json")
+        self.assertEqual(len(d["requirements"]), 345)
+        for k in ("upstream", "upstream_commit", "upstream_sha256", "license", "cwe_mapping"):
+            self.assertTrue(d[k])
+        self.assertIn("CC BY-SA 4.0", d["license"])
+        ids = [r["id"] for r in d["requirements"]]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertTrue(all(r["cwes"] == [] for r in d["requirements"]))
+        self.assertTrue(all(set(r["levels"]) <= {1, 2, 3} and r["levels"] for r in d["requirements"]))
+
+    def test_asvs5_never_claims_tool_coverage_and_403_is_kept(self):
+        from sdi_drift import asvs
+        doc = {"tools": [{"tool": "semgrep", "status": "ok", "category": "sast", "cwe_coverage": [79, 89]},
+                         {"tool": "pip-audit", "status": "ok", "category": "dependencies", "cwe_coverage": []}], "findings": []}
+        c5 = asvs.coverage(doc, "5.0.0")
+        self.assertEqual(c5["counts"], {"automated": 0, "partial": 0, "manual": 345})
+        c4 = asvs.coverage(doc)
+        self.assertEqual(c4["standard"], "OWASP ASVS 4.0.3"); self.assertEqual(c4["counts"]["automated"], 1)
+        with self.assertRaises(ValueError):
+            asvs.coverage(doc, "9.9")
+
+    def test_assessment_accepts_only_registered_requirement_ids_per_version(self):
+        errs = []
+        ids5 = AS._known_requirements({"id": "owasp-asvs", "version": "5.0.0"}, errs)
+        self.assertEqual(errs, []); self.assertIn("V1.1.1", ids5); self.assertNotIn("V99.9.9", ids5); self.assertEqual(len(ids5), 345)
+        self.assertEqual(len(AS._known_requirements({"id": "owasp-asvs", "version": "4.0.3"}, [])), 286)

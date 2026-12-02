@@ -36,13 +36,13 @@
   {
    "id": "owasp-asvs",
    "name": "OWASP Application Security Verification Standard",
-   "version": "5.0.0 (current, published 2025-05-30); 4.0.3 is what the code maps",
+   "version": "5.0.0 (published 2025-05-30, verified against upstream tag v5.0.0_release); 4.0.3 retained",
    "official_url": "https://asvs.owasp.org/",
    "kind": "security requirements",
-   "used_in_code": "asvs.py reports coverage against 4.0.3 requirement data only. ASVS 5.0.0 requirement IDs are NOT mapped yet.",
-   "license": "CC BY-SA 4.0 (verify upstream)",
+   "used_in_code": "asvs.py reports coverage for 4.0.3 (default, with CWE relations) and 5.0.0 (345 requirements imported with provenance, no CWE mapping imported, so all manual). assessment.py accepts requirement IDs of either version.",
+   "license": "CC BY-SA 4.0 (verified: https://github.com/OWASP/ASVS/blob/v5.0.0/LICENSE.md)",
    "mapping_method": "requirement-level status from assessments with evidence; no scanner-rule inference",
-   "limitations": "Migration to 5.0.0 is open work. Chapter and requirement numbering changed between 4.x and 5.0.",
+   "limitations": "Chapter and requirement numbering changed between 4.x and 5.0: IDs are only meaningful together with the version. No 4.0.3 to 5.0.0 crosswalk and no 5.0.0 CWE mapping are imported.",
    "versions": [
     "5.0.0",
     "4.0.3"

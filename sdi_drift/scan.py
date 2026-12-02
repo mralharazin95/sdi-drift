@@ -149,8 +149,10 @@ def write_outputs(doc: dict, out_dir: str) -> Dict[str, str]:
     doc = trusted_view(doc)  # a document not verified in this process cannot re-emit `confirmed`
     os.makedirs(out_dir, exist_ok=True)
     asvs = coverage(doc)
-    paths = {"findings": os.path.join(out_dir, "findings.json"), "report": os.path.join(out_dir, "REPORT.md"), "asvs": os.path.join(out_dir, "asvs-coverage.json")}
+    paths = {"findings": os.path.join(out_dir, "findings.json"), "report": os.path.join(out_dir, "REPORT.md"), "asvs": os.path.join(out_dir, "asvs-coverage.json"),
+             "asvs_5_0_0": os.path.join(out_dir, "asvs-5.0.0-coverage.json")}
     json.dump(doc, open(paths["findings"], "w", encoding="utf-8"), indent=2)
     open(paths["report"], "w", encoding="utf-8").write(render_report(doc, asvs))
     json.dump(asvs, open(paths["asvs"], "w", encoding="utf-8"), indent=1)
+    json.dump(coverage(doc, "5.0.0"), open(paths["asvs_5_0_0"], "w", encoding="utf-8"), indent=1)
     return paths
