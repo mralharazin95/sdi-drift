@@ -298,6 +298,11 @@ class Bindings(Fx):
         e = json.load(open(ep)); e["note"] = "edited"; json.dump(e, open(ep, "w"))
         self.assertTrue(any("changed since it was bound" in x for x in self.check(r2, b2)))
 
+    def test_binding_is_for_one_finding(self):
+        r, b = self.make()
+        self.assertEqual(E.check_binding(self.store, b["binding_id"], r["evidence_id"], RUN, self.KEY, {**self.F, "finding_fingerprint": FP}), [])
+        self.assertTrue(any("different finding" in x for x in E.check_binding(self.store, b["binding_id"], r["evidence_id"], RUN, self.KEY, {**self.F, "finding_fingerprint": "other"})))
+
     def test_binding_cannot_be_reused_for_other_evidence_or_run(self):
         r, b = self.make(); r2 = self.record()
         self.assertTrue(any("different evidence" in x for x in E.check_binding(self.store, b["binding_id"], r2["evidence_id"], RUN, self.KEY, self.F)))

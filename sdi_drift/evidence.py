@@ -599,6 +599,8 @@ def check_binding(store: str, binding_id: str, evidence_id: str, run_id: str, ke
     for k in _BIND_FIELDS:
         if b.get(k) != expect.get(k):
             why.append(f"binding does not match the assessment ({k})")
+    if "finding_fingerprint" in expect and b.get("finding_fingerprint") != expect["finding_fingerprint"]:
+        why.append("binding is for a different finding")
     if b.get("relation") not in RELATIONS_SUPPORTED:
         why.append("binding relation is not supported")
     return why
