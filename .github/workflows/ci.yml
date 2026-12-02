@@ -64,7 +64,7 @@ jobs:
           mkdir -p "$HOME/bin"
           curl -sSL https://github.com/hadolint/hadolint/releases/download/v2.12.0/hadolint-Linux-x86_64 -o "$HOME/bin/hadolint"
           chmod +x "$HOME/bin/hadolint"
-          curl -sSfL https://github.com/aquasecurity/trivy/releases/download/v0.58.0/trivy_0.58.0_Linux-64bit.tar.gz | tar xz -C "$HOME/bin" trivy
+          curl -sSfL https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz | tar xz -C "$HOME/bin" trivy
           hadolint --version
           trivy --version
           echo "$HOME/bin" >> "$GITHUB_PATH"
