@@ -27,11 +27,46 @@ from typing import Callable, Dict, List, Optional
 
 from . import audit as A
 from . import execprofile as X
-from .evidence import tree_hash
+from .evidence import snapshot_tree, tree_hash
 
 OPEN, CLOSE = "<<<SDI-JSON", "SDI-JSON>>>"
 MAX_OUTPUT = 400_000
 SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
+
+
+# Files an agent should never see: credentials and key material that may sit in a working tree. Matched on any path component.
+_SECRET_NAME = re.compile(r"(^\.env($|\.)|^\.netrc$|^\.npmrc$|^\.pypirc$|^id_(rsa|dsa|ecdsa|ed25519)|\.pem$|\.key$|\.p12$|\.pfx$|^credentials(\.json)?$|"
+                          r"^\.aws$|^\.ssh$|^\.gnupg$|^\.docker$|^\.kube$|^secrets?\.(json|ya?ml|toml)$)", re.IGNORECASE)
+
+
+def is_secret_path(rel: str) -> bool:
+    return any(_SECRET_NAME.search(part) for part in rel.replace("\\", "/").split("/"))
+
+
+def make_workspace(repo: str):
+    """A fresh, private, read-only copy of the source for ONE invocation: no symlinks, hard links or special files, no credential-like
+    files, owner-only modes, directories and files made read-only so the agent cannot rewrite the source it reviews.
+    Returns (root, src, excluded). Read-only is an OS permission, not a sandbox: a process running as the same user can chmod it
+    back, which is why the post-run hash check stays as the second layer."""
+    root = tempfile.mkdtemp(prefix="sdi-agent-ws-")
+    src = os.path.join(root, "src")
+    excluded = snapshot_tree(repo, src, exclude=is_secret_path)
+    for d, dirs, files in os.walk(src, followlinks=False):
+        for f in files:
+            os.chmod(os.path.join(d, f), 0o400)
+    for d, dirs, files in os.walk(src, topdown=False, followlinks=False):
+        os.chmod(d, 0o500)
+    os.makedirs(os.path.join(root, "home"), mode=0o700)
+    return root, src, excluded
+
+
+def drop_workspace(root: str) -> None:
+    for d, dirs, files in os.walk(root, followlinks=False):
+        try:
+            os.chmod(d, 0o700)
+        except OSError:
+            pass
+    shutil.rmtree(root, ignore_errors=True)
 
 
 @dataclass
@@ -73,6 +108,7 @@ class CommandAdapter(Adapter):
         if not exe:
             return AgentResult(False, error=f"agent executable not found: {self.argv[0]}", adapter=self.name)
         env = X.sanitized_env(source=dict(os.environ))
+        env["HOME"] = os.path.join(os.path.dirname(cwd.rstrip(os.sep)), "home") if os.path.isdir(os.path.join(os.path.dirname(cwd.rstrip(os.sep)), "home")) else env.get("HOME", "/nonexistent")
         for v in self.pass_env:  # explicit, named, never "everything"
             if v in os.environ:
                 env[v] = os.environ[v]
@@ -86,17 +122,26 @@ class CommandAdapter(Adapter):
             argv = [a.replace("{prompt_file}", pf) for a in argv]
         t0 = time.time()
         try:
-            p = subprocess.run(argv, input=None if pf else prompt, capture_output=True, text=True, timeout=timeout, cwd=cwd, env=env)
-        except subprocess.TimeoutExpired:
-            return AgentResult(False, error="agent timed out", adapter=self.name, duration_s=time.time() - t0)
+            if pf is None:  # prompt on stdin: write it to a file that is the child's stdin, so nothing blocks on a full pipe
+                sf = tempfile.NamedTemporaryFile("w", delete=False, prefix="sdi-stdin-", encoding="utf-8")
+                sf.write(prompt); sf.close()
+                argv_run = ["/bin/sh", "-c", 'exec "$@" < "$SDI_STDIN"', "sdi-agent"] + argv
+                env["SDI_STDIN"] = sf.name
+            else:
+                argv_run = argv
+            rc, bout, berr, timed_out, truncated = X.run_bounded(argv_run, timeout, MAX_OUTPUT, env=env, cwd=cwd)
+            if pf is None:
+                os.unlink(sf.name)
+            if timed_out:
+                return AgentResult(False, error="agent timed out or exceeded the output limit; its process group was killed", adapter=self.name, duration_s=time.time() - t0)
         except OSError as e:
             return AgentResult(False, error=f"agent could not start: {type(e).__name__}", adapter=self.name)
         finally:
             if pf:
                 shutil.rmtree(os.path.dirname(pf), ignore_errors=True)
         mod = tree_hash(cwd) != before
-        out = (p.stdout or "")[:MAX_OUTPUT]
-        return AgentResult(p.returncode == 0 and not mod, out, "" if p.returncode == 0 else f"agent exit status {p.returncode}",
+        out = bout.decode("utf-8", "replace")
+        return AgentResult(rc == 0 and not mod, out, "" if rc == 0 else f"agent exit status {rc}",
                            self.name, self.model, self.provider, False, time.time() - t0, mod)
 
 
@@ -247,8 +292,13 @@ def _call(adapter: Adapter, role: str, prompt: str, snap: str, timeout: int, bud
         log.append({"role": role, "skipped": "budget"})
         return None
     budget.spend()
-    r = adapter.invoke(role, prompt, snap, timeout)
-    entry = {"role": role, "ok": r.ok, "adapter": r.adapter, "model": r.model, "provider": r.provider, "simulated": r.simulated,
+    inv_id = "inv-" + secrets.token_hex(6)
+    root, ws, excluded = make_workspace(snap)  # `snap` is the repository path: every invocation gets its own fresh copy
+    try:
+        r = adapter.invoke(role, prompt, ws, timeout)
+    finally:
+        drop_workspace(root)
+    entry = {"invocation_id": inv_id, "workspace_excluded_count": len(excluded), "role": role, "ok": r.ok, "adapter": r.adapter, "model": r.model, "provider": r.provider, "simulated": r.simulated,
              "error": r.error, "workspace_modified": r.workspace_modified, "duration_s": round(r.duration_s, 2),
              "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()[:16], "output_sha256": hashlib.sha256(r.text.encode()).hexdigest()[:16]}
     log.append(entry)
@@ -286,10 +336,9 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
         _write_all(res, arch, log, adapters=(hunter, validator, critic), profile=profile, gate=gate)
         return res
     budget = Budget(profile, max_invocations, reserve=gate["reserved"] if max_invocations is not None else 0)
-    snaps = tempfile.mkdtemp(prefix="sdi-agent-src-")
+    snaps = tempfile.mkdtemp(prefix="sdi-agent-run-")
     try:
-        snap = os.path.join(snaps, "src")
-        shutil.copytree(repo, snap, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+        snap = repo
         cands: List[Dict] = []
         # hunting waves
         for p in pbs[: spec["hunter_waves"] * 6]:

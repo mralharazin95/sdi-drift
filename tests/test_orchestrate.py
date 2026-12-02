@@ -215,3 +215,74 @@ class Command(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AgentWorkspaceIsolation(unittest.TestCase):
+    """R-12: each invocation gets a fresh private read-only copy without credentials, links or other reviewers' changes."""
+
+    def repo(self):
+        import tempfile
+        r = tempfile.mkdtemp()
+        open(os.path.join(r, "app.py"), "w").write("x = 1\n")
+        open(os.path.join(r, ".env"), "w").write("TOKEN=abc\n")
+        os.makedirs(os.path.join(r, "keys")); open(os.path.join(r, "keys", "server.pem"), "w").write("KEY")
+        outside = os.path.join(tempfile.mkdtemp(), "host-secret.txt"); open(outside, "w").write("host")
+        os.symlink(outside, os.path.join(r, "leak"))
+        return r
+
+    def test_workspace_has_no_secrets_or_links_and_is_read_only(self):
+        from sdi_drift.orchestrate import make_workspace, drop_workspace
+        r = self.repo()
+        root, src, excluded = make_workspace(r)
+        try:
+            self.assertEqual(sorted(os.listdir(src)), ["app.py", "keys"])
+            self.assertIn(".env", excluded); self.assertIn("leak", excluded); self.assertIn(os.path.join("keys", "server.pem"), excluded)
+            if hasattr(os, "getuid") and os.getuid() != 0:  # root ignores permission bits
+                with self.assertRaises(PermissionError):
+                    open(os.path.join(src, "app.py"), "w")
+                with self.assertRaises(PermissionError):
+                    open(os.path.join(src, "new.py"), "w")
+        finally:
+            drop_workspace(root)
+        self.assertFalse(os.path.exists(root))
+
+    def test_one_invocation_cannot_contaminate_the_next(self):
+        import sdi_drift.orchestrate as O
+        r = self.repo()
+        seen = []
+
+        class Spy(O.Adapter):
+            name = "spy"; model = "m"; provider = "p"
+            def invoke(self, role, prompt, cwd, timeout):
+                seen.append((cwd, sorted(os.listdir(cwd))))
+                try:
+                    open(os.path.join(cwd, "planted.py"), "w").write("evil")
+                except OSError:
+                    pass
+                return O.AgentResult(True, "", adapter="spy", simulated=True)
+
+        log = []
+        b = O.Budget("standard", None)
+        O._call(Spy(), "hunter:a", "p", r, 5, b, log)
+        O._call(Spy(), "hunter:b", "p", r, 5, b, log)
+        self.assertNotEqual(seen[0][0], seen[1][0])
+        self.assertNotIn("planted.py", seen[1][1])
+        self.assertNotEqual(log[0]["invocation_id"], log[1]["invocation_id"])
+        self.assertFalse(os.path.exists(os.path.join(r, "planted.py")))
+
+    def test_command_adapter_timeout_kills_grandchildren(self):
+        import sys, tempfile, time
+        import sdi_drift.orchestrate as O
+        d = tempfile.mkdtemp(); marker = os.path.join(d, "alive")
+        child = os.path.join(d, "c.py"); open(child, "w").write("import time\ntime.sleep(3)\nopen(%r,'w').write('x')\n" % marker)
+        par = os.path.join(d, "p.py"); open(par, "w").write("import subprocess,sys,time\nsubprocess.Popen([sys.executable,%r])\ntime.sleep(60)\n" % child)
+        r = self.repo()
+        ad = O.CommandAdapter([sys.executable, par])
+        root, ws, _ = O.make_workspace(r)
+        try:
+            res = ad.invoke("hunter:x", "p", ws, 1)
+        finally:
+            O.drop_workspace(root)
+        self.assertFalse(res.ok)
+        time.sleep(4)
+        self.assertFalse(os.path.exists(marker), "a grandchild outlived the agent timeout")
