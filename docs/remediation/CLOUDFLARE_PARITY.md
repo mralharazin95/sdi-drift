@@ -34,3 +34,14 @@ Scope of this document: what SDI-Drift implements and what evidence exists. No p
 | End-to-end lifecycle | PARTIAL, EXPERIMENTAL | lifecycle.py; simulated chains never become `reverified` |
 
 Conclusion: functional building blocks mostly exist; effectiveness versus the Cloudflare skill is unmeasured. A controlled comparison needs R-17 resolved first (an OS-isolated agent environment with provider credentials entered through a vault, not chat).
+
+## Update 2026-12-03 (after NEW-01..07)
+No parity claim. The controlled comparison has not been executed. Status per capability (implemented locally, unverified in CI for the new commits):
+- Architecture/trust-boundary recon: arch.py now feeds run_audit (derived units, consistency check). Python-centric.
+- Coverage-driven hunting: units derive from architecture; labelled fallback when no entry points.
+- Specialized hunters / adversarial validation / critics: unchanged; critics now drive bounded follow-up hunting (standard 1, deep 2 rounds).
+- Independent final verification: lifecycle re-verifies through the trusted evidence verifier; real sandbox path unexecuted locally.
+- Prior-run revalidation: callers/callees/config/architecture aware, conservative.
+- Profiles quick/standard/deep, budget reserve and incomplete-scope reporting: present; follow-up cap per profile.
+- Safe execution, structured artifacts, reports: lifecycle.json and LIFECYCLE.md (sdi-lifecycle/2).
+Extras kept: evidence signing, repair gates, SDI drift measurement. All remain EXPERIMENTAL where unexecuted.

@@ -292,3 +292,16 @@ P0 stays IMPLEMENTED, PARTIALLY VERIFIED, PENDING INDEPENDENT REVIEW. Conditions
 VERIFIED is not claimed for any P1 item: it needs green CI on the tip and independent review.
 
 P1 CI evidence (all jobs green, https://github.com/mralharazin95/sdi-drift/actions/runs/<id>): stage0-1 06ca174 push 46954902353; stage2 2a7f106 push 46954907182; stage3 a22ca41 push 46955948172 (PR 46955956023); stage3b 18b6777 push 46955953150 (PR 46955968477); stage4 c1612d8 push 46957805352 (PR 46957822289). Parity matrix: docs/remediation/CLOUDFLARE_PARITY.md.
+
+## NEW-01..07 (independent P1 review, 2026-12-03)
+| ID | Item | Branch | Tests | Status |
+|---|---|---|---|---|
+| NEW-01 | Lifecycle trust boundary: authenticated evidence, revision-bound reproduction/repair, simulation derived | stage4 | test_lifecycle Adversarial/Repair | FIXED - PENDING VERIFICATION. Synthetic records only; trusted controller in-process |
+| NEW-02 | Execution vs outcome statuses; no verified with unresolved obligations | stage4 | test_lifecycle | FIXED - PENDING VERIFICATION |
+| NEW-03 | Integrated default lifecycle (audit, evidence, SDI, repair, reverify, report); callbacks removed | stage4 | test_lifecycle | FIXED - PENDING VERIFICATION. EXPERIMENTAL; not run with real sandbox/agent |
+| NEW-04 | run_audit wired to arch/coverage, derived units, unknown/excluded areas, labelled fallback | stage3b | test_orchestrate Flow | FIXED - PENDING VERIFICATION. Python-centric recon |
+| NEW-05 | Bounded critic follow-up hunting with independent validation | stage3b | test_orchestrate Flow | FIXED - PENDING VERIFICATION |
+| NEW-06 | Revalidation beyond file hashes (callers/callees, config, arch) | stage3 | CoverageIntegrity | FIXED - PENDING VERIFICATION. Conservative; Python call graph only |
+| NEW-07 | VerifiedDoc freshness and revision binding | stage0-1 | VerifiedDocFreshness | FIXED - PENDING VERIFICATION. Trusted-controller limit unchanged |
+
+No NEW item is VERIFIED: CI on the new tips has not run (push needs authorization) and no independent review has occurred. P0 stays IMPLEMENTED - PARTIALLY VERIFIED, PENDING INDEPENDENT REVIEW; conditions 5, 6 and R-17 stay open and BLOCKED.
