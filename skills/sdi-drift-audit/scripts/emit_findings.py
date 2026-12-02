@@ -5,9 +5,12 @@ Input: a JSON file with an `audit` block and a `candidates` list (see SKILL.md f
 Output: a findings.json that `sdi-drift validate`, `sdi-drift merge` and `sdi-drift run` accept.
 
 Verdict rules, enforced here so wording stays honest:
-  - `confirmed` requires evidence.reproducing_test AND evidence.reproduced_in = "container".
-    Anything else is downgraded to `needs_validation` with a note. An uncontainerized repro
-    (or no repro at all) never becomes `confirmed`.
+  - `confirmed` requires a TRUSTED evidence record (sdi-evidence/1) produced by the sandbox runner
+    (`sdi-drift evidence run`) and accepted by `sdi_drift.evidence.verify_evidence`. Fields the
+    candidate supplies about itself (reproducing_test, reproduced_in) are never believed.
+    Without `--evidence-dir` and `--run-id` nothing can be confirmed. A claim that is not backed by
+    verified evidence is downgraded to `needs_validation` and labelled legacy/unverified, with the exact reasons.
+  - `--strict` makes the script exit 3 when any candidate claimed `confirmed` and failed verification.
   - `rejected` requires a reject reason from the verifier.
   - everything else is `needs_validation`.
 
@@ -68,16 +71,61 @@ def fail(msg):
     sys.exit(2)
 
 
+def parse_args(argv):
+    pos, opts, i = [], {"strict": False}, 1
+    while i < len(argv):
+        a = argv[i]
+        if a == "--strict":
+            opts["strict"] = True
+        elif a in ("--evidence-dir", "--repo", "--run-id", "--key-file"):
+            i += 1
+            if i >= len(argv):
+                fail(f"{a} needs a value")
+            opts[a[2:].replace("-", "_")] = argv[i]
+        elif a.startswith("--"):
+            fail(f"unknown option {a}")
+        else:
+            pos.append(a)
+        i += 1
+    if len(pos) != 2:
+        fail("usage: emit_findings.py CANDIDATES.json OUT_FINDINGS.json [--evidence-dir DIR --run-id ID [--repo DIR] [--key-file F]] [--strict]")
+    return pos, opts
+
+
+def check_evidence(c, fingerprint, opts, consumed):
+    """Return (ok, reasons). Only the trusted verifier can say ok; candidate fields are ignored."""
+    if not opts.get("evidence_dir") or not opts.get("run_id"):
+        return False, ["no trusted evidence store / run id configured (--evidence-dir, --run-id); self-reported metadata is never accepted"]
+    try:
+        from sdi_drift import evidence as ev_mod
+    except Exception as e:
+        return False, [f"evidence verifier unavailable ({type(e).__name__}); failing closed"]
+    key = ev_mod.load_key(opts.get("key_file"))
+    eid = (c.get("evidence") or {}).get("evidence_id", "")
+    v = ev_mod.verify_evidence(eid, opts["evidence_dir"], opts.get("repo") or ".", opts["run_id"], fingerprint,
+                               strict=opts["strict"], key=key, consumed=consumed)
+    reasons = list(v.reasons)
+    ver = c.get("verifier") or {}
+    if opts["strict"]:
+        a, b = str(c.get("discovered_by", "")).strip(), str(ver.get("reviewer_id", "")).strip()
+        if not a or not b:
+            reasons.append("strict policy needs discovered_by and verifier.reviewer_id to show independent validation")
+        elif a == b:
+            reasons.append("the reviewer who discovered the candidate cannot be its validator")
+    return (not reasons), reasons
+
+
 def main(argv):
-    if len(argv) != 3:
-        fail("usage: emit_findings.py CANDIDATES.json OUT_FINDINGS.json")
+    pos, opts = parse_args(argv)
+    argv = [argv[0]] + pos
     raw = json.load(open(argv[1], encoding="utf-8"))
     audit = raw.get("audit") or {}
     cands = raw.get("candidates")
     if not isinstance(cands, list):
         fail("input needs a 'candidates' list")
     env = str(audit.get("validation_environment", "none")).lower()
-    findings, downgraded = [], 0
+    findings, downgraded, failed_claims = [], 0, 0
+    consumed = set()
     for i, c in enumerate(cands):
         w = f"candidates[{i}]"
         for k in ("file", "line", "cwe", "severity", "title", "rule_id"):
@@ -90,12 +138,17 @@ def main(argv):
             if not str(reason).strip():
                 fail(f"{w}: rejected candidate needs verifier.reject_reason")
         elif verdict == "confirmed":
-            repro = str(ev.get("reproducing_test", "")).strip()
-            where = str(ev.get("reproduced_in", "")).lower()
-            if not repro or where != "container":
-                ev["validation_note"] = ("downgraded from confirmed: "
-                                         + ("no reproducing test recorded" if not repro else f"reproduced in '{where or 'unknown'}', not in a container"))
-                verdict, downgraded = "needs_validation", downgraded + 1
+            fp = make_id(str(c["rule_id"]), str(c["file"]), f"{c['line']}:{c['title'][:40]}")
+            legacy_claim = {k: ev.get(k) for k in ("reproducing_test", "reproduced_in") if ev.get(k)}
+            ok, reasons = check_evidence(c, fp, opts, consumed)
+            if ok:
+                ev["evidence_status"] = "verified"
+            else:
+                if legacy_claim:
+                    ev["legacy_unverified_claim"] = legacy_claim  # kept for the record, never trusted
+                ev["evidence_status"] = "legacy_unverified" if legacy_claim else "unverified"
+                ev["validation_note"] = "downgraded from confirmed: " + "; ".join(reasons)
+                verdict, downgraded, failed_claims = "needs_validation", downgraded + 1, failed_claims + 1
         else:
             verdict = "needs_validation"
         tags = try_tag(str(c["cwe"]))
@@ -146,7 +199,10 @@ def main(argv):
     live = sum(1 for f in findings if f["verdict"] != "rejected")
     conf = sum(1 for f in findings if f["verdict"] == "confirmed")
     print(f"wrote {argv[2]}: {live} finding(s) ({conf} confirmed, {live - conf} needs_validation, "
-          f"{len(findings) - live} rejected); {downgraded} downgraded to needs_validation (no container reproduction)")
+          f"{len(findings) - live} rejected); {downgraded} downgraded to needs_validation (no verified execution evidence)")
+    if opts["strict"] and failed_claims:
+        print(f"emit_findings: strict evidence policy: {failed_claims} confirmed claim(s) failed verification", file=sys.stderr)
+        return 3
     return 0
 
 

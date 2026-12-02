@@ -19,3 +19,7 @@
 **Partially out of scope:** sandboxing. The agent itself always runs with your permissions, so run untrusted agents in a container or VM with no network. The test commands can run in a Docker container with `--sandbox` (no network, capabilities dropped, read-only root): `auto` uses Docker when usable and labels the evidence "unsandboxed" otherwise; only an explicit `--sandbox docker` fails closed. A container limits what a test run can reach; it is not a proof of safety. A git worktree shares `.git/hooks` and `.git/config` with the main repo. Hook and config integrity checks are planned.
 
 No claim of security is made. SDI weights are a heuristic.
+
+## Evidence integrity (Stage 1, unreleased)
+
+`confirmed` findings require an `sdi-evidence/1` record written by the trusted Docker runner into a store outside the repo and re-verified by `sdi_drift.evidence.verify_evidence` (hashes, commit, run, fingerprint, isolation flags, outcome line). Agent-supplied evidence fields are ignored. Does not stop: a privileged actor who can write the store (unsigned records) or read the HMAC key; a test that prints the outcome line without a real violation; weak host Docker isolation. See `docs/adr/0001-trusted-evidence.md`.

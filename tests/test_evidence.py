@@ -1,0 +1,259 @@
+"""Regression tests for the evidence-integrity fix (sdi-evidence/1).
+
+Records used by the gate tests are SYNTHETIC: built by `Fx.record()` to look exactly like what the Docker runner
+writes. They exercise the verifier's gates. They are not proof that a sandboxed execution happened; the one test
+that really executes a reproduction (RealDocker) is skipped, with the blocker stated, when Docker is unusable.
+"""
+import importlib.util, json, os, shutil, stat, subprocess, sys, tempfile, unittest
+
+ROOT = os.path.join(os.path.dirname(__file__), "..")
+sys.path.insert(0, ROOT)
+from sdi_drift import evidence as E
+from sdi_drift.sandbox import Sandbox, docker_works
+
+EMIT = os.path.join(ROOT, "skills", "sdi-drift-audit", "scripts", "emit_findings.py")
+spec = importlib.util.spec_from_file_location("emit_findings", EMIT)
+EM = importlib.util.module_from_spec(spec); spec.loader.exec_module(EM)
+
+RUN = "run-1"
+CAND = {"file": "app/routes.py", "line": 42, "cwe": "CWE-862", "severity": "HIGH", "rule_id": "missing-authz-check",
+        "title": "Export without ownership check"}
+FP = EM.make_id(CAND["rule_id"], CAND["file"], f"{CAND['line']}:{CAND['title'][:40]}")
+
+
+def git(repo, *a):
+    subprocess.run(["git", "-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", *a], check=True, capture_output=True)
+
+
+class Fx(unittest.TestCase):
+    def setUp(self):
+        self.base = tempfile.mkdtemp()
+        self.repo = os.path.join(self.base, "repo")
+        self.store = os.path.join(self.base, "store")  # outside the repo, like a real trusted store
+        os.makedirs(self.repo)
+        os.makedirs(os.path.join(self.store, "artifacts"))
+        open(os.path.join(self.repo, "repro.py"), "w").write("print('x')\n")
+        subprocess.run(["git", "init", "-q", self.repo], check=True)
+        git(self.repo, "add", "-A"); git(self.repo, "commit", "-qm", "init")
+        self.addCleanup(shutil.rmtree, self.base, True)
+
+    def record(self, store=None, stdout=None, **over):
+        store = store or self.store
+        eid = "ev-" + os.urandom(8).hex()
+        if stdout is None:
+            stdout = (E.OUTCOME_PREFIX + json.dumps({"fingerprint": FP, "outcome": "boundary_violated"}) + "\n").encode()
+        arts = []
+        for label, data in (("stdout", stdout), ("stderr", b"")):
+            rel = f"artifacts/{eid}.{label}"
+            E._write_file(os.path.join(store, rel), data)
+            arts.append({"path": rel, "sha256": E.sha256_bytes(data), "bytes": len(data)})
+        rec = {"schema": E.SCHEMA, "evidence_id": eid, "audit_run_id": RUN, "finding_fingerprint": FP, "repository": "repo",
+               "commit_sha": E.git_head(self.repo), "source_tree_hash": E.tree_hash(self.repo), "test_file": "repro.py",
+               "test_file_hash": E.sha256_file(os.path.join(self.repo, "repro.py")), "fixture_hashes": {},
+               "command": ["python", "repro.py"], "execution_policy": {}, "container_image": "img", "container_image_digest": "sha256:abc",
+               "sandbox": {"kind": "docker", "read_only_root": True, "network": "none"}, "started_at": "t0", "completed_at": "t1",
+               "exit_status": 0, "timed_out": False, "expected_outcome": "boundary_violated", "observed_outcome": "boundary_violated",
+               "stdout_hash": arts[0]["sha256"], "stderr_hash": arts[1]["sha256"], "artifacts": arts, "resource_limits": {},
+               "network_isolated": True, "filesystem_isolated": True, "execution_status": "completed",
+               "verification_component": "sdi-drift-evidence/1", "runner_kind": "docker"}
+        rec.update(over)
+        E._write(rec, store, None)
+        return rec
+
+    def verify(self, rec_or_id, **kw):
+        eid = rec_or_id if isinstance(rec_or_id, str) else rec_or_id["evidence_id"]
+        args = dict(store=self.store, repo=self.repo, run_id=RUN, fingerprint=FP)
+        args.update(kw)
+        return E.verify_evidence(eid, **args)
+
+    def assertRejected(self, v, needle):
+        self.assertFalse(v.ok, "must be rejected")
+        self.assertTrue(any(needle in r for r in v.reasons), f"{needle!r} not in {v.reasons}")
+
+
+class Gates(Fx):
+    def test_20_all_gates_satisfied_synthetic_record(self):
+        v = self.verify(self.record())
+        self.assertTrue(v.ok, v.reasons)
+
+    def test_02_command_exists_only_as_string(self):
+        self.assertRejected(self.verify("ev-" + "0" * 16), "missing from the trusted store")
+
+    def test_03_evidence_file_missing(self):
+        r = self.record(); os.chmod(os.path.join(self.store, r["evidence_id"] + ".json"), 0o644)
+        os.remove(os.path.join(self.store, r["evidence_id"] + ".json"))
+        self.assertRejected(self.verify(r), "missing from the trusted store")
+
+    def test_04_artifact_modified(self):
+        r = self.record(); p = os.path.join(self.store, r["artifacts"][0]["path"])
+        os.chmod(p, 0o644); open(p, "ab").write(b"tamper")
+        self.assertRejected(self.verify(r), "modified after collection")
+
+    def test_05_revision_mismatch(self):
+        r = self.record(); open(os.path.join(self.repo, "new.py"), "w").write("1\n")
+        git(self.repo, "add", "-A"); git(self.repo, "commit", "-qm", "later")
+        self.assertRejected(self.verify(r), "does not match the current source revision")
+
+    def test_06_test_hash_mismatch(self):
+        r = self.record(); open(os.path.join(self.repo, "repro.py"), "w").write("print('changed')\n")
+        self.assertRejected(self.verify(r), "test file hash does not match")
+
+    def test_07_fingerprint_mismatch(self):
+        self.assertRejected(self.verify(self.record(), fingerprint="other"), "different finding fingerprint")
+
+    def test_08_other_run(self):
+        self.assertRejected(self.verify(self.record(), run_id="run-2"), "different audit run")
+
+    def test_09_replay(self):
+        r = self.record(); used = set()
+        self.assertTrue(self.verify(r, consumed=used).ok)
+        self.assertRejected(self.verify(r, consumed=used), "replay")
+
+    def test_10_runner_failed(self):
+        self.assertRejected(self.verify(self.record(exit_status=1)), "exit status")
+
+    def test_11_runner_timed_out(self):
+        self.assertRejected(self.verify(self.record(timed_out=True, execution_status="timed_out")), "timed out")
+
+    def test_12_network_isolation_unavailable(self):
+        self.assertRejected(self.verify(self.record(network_isolated=False)), "network isolation")
+
+    def test_13_filesystem_isolation_unavailable(self):
+        self.assertRejected(self.verify(self.record(filesystem_isolated=False)), "filesystem isolation")
+
+    def test_14_agent_writes_trusted_evidence_inside_repo(self):
+        inside = os.path.join(self.repo, ".evidence"); os.makedirs(os.path.join(inside, "artifacts"))
+        r = self.record(store=inside)
+        self.assertRejected(self.verify(r, store=inside), "overlaps the repository")
+        # and a record that is group/world writable (agent-writable) is refused
+        r2 = self.record(); os.chmod(os.path.join(self.store, r2["evidence_id"] + ".json"), 0o666)
+        self.assertRejected(self.verify(r2), "writable")
+
+    def test_15_test_passed_without_showing_violation(self):
+        r = self.record(stdout=b"all good\n", observed_outcome="boundary_violated")  # record lies, stdout does not agree
+        self.assertRejected(self.verify(r), "does not contain the expected outcome line")
+
+    def test_16_test_failed_for_unrelated_reason(self):
+        r = self.record(stdout=b"Traceback: ImportError\n", exit_status=1, observed_outcome="")
+        v = self.verify(r)
+        self.assertRejected(v, "exit status"); self.assertRejected(v, "does not show the claimed")
+
+    def test_17_malformed_manifest(self):
+        eid = "ev-" + "a" * 16
+        p = os.path.join(self.store, eid + ".json"); open(p, "w").write("{not json"); os.chmod(p, 0o444)
+        self.assertRejected(self.verify(eid), "not valid JSON")
+        open(p.replace("a" * 16, "b" * 16), "w").write(json.dumps({"schema": E.SCHEMA})); os.chmod(p.replace("a" * 16, "b" * 16), 0o444)
+        self.assertRejected(self.verify("ev-" + "b" * 16), "malformed")
+        open(p.replace("a" * 16, "c" * 16), "w").write("[1]"); os.chmod(p.replace("a" * 16, "c" * 16), 0o444)
+        self.assertRejected(self.verify("ev-" + "c" * 16), "malformed")
+
+    def test_18_artifact_path_outside_artifact_dir(self):
+        r = self.record(); outside = os.path.join(self.base, "evil"); open(outside, "wb").write(b"x")
+        os.chmod(os.path.join(self.store, r["evidence_id"] + ".json"), 0o644)
+        r["artifacts"][0]["path"] = "../../evil"
+        json.dump(r, open(os.path.join(self.store, r["evidence_id"] + ".json"), "w")); os.chmod(os.path.join(self.store, r["evidence_id"] + ".json"), 0o444)
+        self.assertRejected(self.verify(r), "outside the permitted artifact directory")
+        # symlinked artifact is refused too
+        r2 = self.record(); ap = os.path.join(self.store, r2["artifacts"][0]["path"]); os.chmod(ap, 0o644); os.remove(ap); os.symlink(outside, ap)
+        self.assertRejected(self.verify(r2), "outside the permitted artifact directory")
+
+    def test_not_run_record_is_rejected(self):
+        r = self.record(execution_status="runner_unavailable", runner_kind="none", sandbox={})
+        v = self.verify(r); self.assertRejected(v, "trusted sandbox runner did not execute")
+
+    def test_missing_digest_rejected(self):
+        self.assertRejected(self.verify(self.record(container_image_digest="")), "digest")
+
+    def test_signature_roundtrip_and_strict(self):
+        key = b"k" * 32
+        r = self.record(); self.assertRejected(self.verify(r, strict=True), "signed")
+        r2 = self.record(); rec = json.load(open(os.path.join(self.store, r2["evidence_id"] + ".json"))); rec["signature"] = E.sign(rec, key)
+        p = os.path.join(self.store, r2["evidence_id"] + ".json"); os.chmod(p, 0o644); json.dump(rec, open(p, "w")); os.chmod(p, 0o444)
+        self.assertTrue(self.verify(r2, strict=True, key=key).ok)
+        self.assertRejected(self.verify(r2, strict=True, key=b"w" * 32), "signature does not verify")
+        rec["exit_status"] = 0; rec["observed_outcome"] = "boundary_violated"; rec["note"] = "edited"
+        os.chmod(p, 0o644); json.dump(rec, open(p, "w")); os.chmod(p, 0o444)
+        self.assertRejected(self.verify(r2, strict=True, key=key), "signature does not verify")
+
+
+class Controller(Fx):
+    def test_policy_refuses_bad_requests(self):
+        bad = lambda **k: E.validate_request(E.Request(**{"runner": "python", "test_file": "repro.py", "fingerprint": FP, **k}), self.repo)
+        self.assertEqual(bad(), [])
+        self.assertTrue(bad(runner="bash"))
+        self.assertTrue(bad(test_file="../x.py"))
+        self.assertTrue(bad(test_file="/etc/passwd"))
+        self.assertTrue(bad(test_file="missing.py"))
+        self.assertTrue(bad(expected_outcome="anything"))
+        os.symlink("/etc/passwd", os.path.join(self.repo, "link.py"))
+        self.assertTrue(bad(test_file="link.py"))
+
+    def test_runner_fails_closed_without_sandbox(self):
+        rec = E.run_reproduction(E.Request("python", "repro.py", FP), self.repo, self.store, RUN, sandbox=Sandbox(effective="none", reason="test"))
+        self.assertEqual(rec["execution_status"], "runner_unavailable")
+        self.assertEqual(rec["exit_status"], None)
+        self.assertFalse(self.verify(rec).ok)
+
+    def test_runner_refuses_store_inside_repo(self):
+        with self.assertRaises(PermissionError):
+            E.run_reproduction(E.Request("python", "repro.py", FP), self.repo, os.path.join(self.repo, "s"), RUN, sandbox=Sandbox(effective="none"))
+
+
+class EmitIntegration(Fx):
+    def emit(self, cand, *extra):
+        raw = os.path.join(self.base, "c.json"); out = os.path.join(self.base, "f.json")
+        json.dump({"audit": {"target": "app", "source_ref": "x", "hunted_cwes": [862]}, "candidates": [cand]}, open(raw, "w"))
+        r = subprocess.run([sys.executable, EMIT, raw, out, *extra], capture_output=True, text=True)
+        return r, (json.load(open(out)) if os.path.exists(out) else None)
+
+    def cand(self, evidence, **kw):
+        return dict(CAND, evidence=evidence, verifier={"verdict": "confirmed", "reviewer_id": "rev-B", "notes": "", "reject_reason": ""}, discovered_by="hunter-A", **kw)
+
+    def test_01_falsely_claims_container_execution(self):
+        r, d = self.emit(self.cand({"reproducing_test": "pytest x", "reproduced_in": "container"}),
+                         "--evidence-dir", self.store, "--run-id", RUN, "--repo", self.repo)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        f = d["findings"][0]
+        self.assertEqual(f["verdict"], "needs_validation"); self.assertEqual(f["evidence"]["evidence_status"], "legacy_unverified")
+
+    def test_19_legacy_metadata_strict_exits_nonzero_and_is_labelled(self):
+        r, d = self.emit(self.cand({"reproducing_test": "pytest x", "reproduced_in": "container"}), "--strict",
+                         "--evidence-dir", self.store, "--run-id", RUN, "--repo", self.repo)
+        self.assertEqual(r.returncode, 3)
+        self.assertEqual(d["findings"][0]["verdict"], "needs_validation")
+
+    def test_no_store_configured_never_confirms(self):
+        r, d = self.emit(self.cand({"evidence_id": "ev-whatever"}))
+        self.assertEqual(d["findings"][0]["verdict"], "needs_validation")
+        self.assertIn("never accepted", d["findings"][0]["evidence"]["validation_note"])
+
+    def test_verified_evidence_confirms_through_emit(self):  # uses a synthetic record, see module docstring
+        rec = self.record()
+        args = ("--evidence-dir", self.store, "--run-id", RUN, "--repo", self.repo)
+        r, d = self.emit(self.cand({"evidence_id": rec["evidence_id"]}), *args)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(d["findings"][0]["verdict"], "confirmed"); self.assertEqual(d["findings"][0]["evidence"]["evidence_status"], "verified")
+
+    def test_same_reviewer_cannot_validate_in_strict(self):
+        rec = self.record(); c = self.cand({"evidence_id": rec["evidence_id"]}); c["discovered_by"] = "rev-B"
+        key = os.path.join(self.base, "key"); open(key, "w").write("k" * 32)
+        p = os.path.join(self.store, rec["evidence_id"] + ".json"); doc = json.load(open(p)); doc["signature"] = E.sign(doc, b"k" * 32)
+        os.chmod(p, 0o644); json.dump(doc, open(p, "w")); os.chmod(p, 0o444)
+        r, d = self.emit(c, "--strict", "--key-file", key, "--evidence-dir", self.store, "--run-id", RUN, "--repo", self.repo)
+        self.assertEqual(r.returncode, 3); self.assertIn("cannot be its validator", d["findings"][0]["evidence"]["validation_note"])
+
+
+@unittest.skipIf(docker_works() is not None, "BLOCKER: Docker is not usable here (" + str(docker_works()) + "); real sandboxed reproduction NOT executed")
+class RealDocker(Fx):
+    def test_genuine_sandboxed_reproduction(self):
+        open(os.path.join(self.repo, "repro.py"), "w").write(
+            "import json\nprint('%s' + json.dumps({'fingerprint': '%s', 'outcome': 'boundary_violated'}))\n" % (E.OUTCOME_PREFIX, FP))
+        git(self.repo, "add", "-A"); git(self.repo, "commit", "-qm", "repro")
+        from sdi_drift.sandbox import resolve
+        rec = E.run_reproduction(E.Request("python", "repro.py", FP), self.repo, self.store, RUN, sandbox=resolve("docker"))
+        self.assertEqual(rec["execution_status"], "completed", rec)
+        self.assertTrue(self.verify(rec).ok, self.verify(rec).reasons)
+
+
+if __name__ == "__main__":
+    unittest.main()

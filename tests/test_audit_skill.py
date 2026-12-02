@@ -46,19 +46,15 @@ class EmitTests(unittest.TestCase):
         self.assertEqual(f["tool"], "sdi-drift-audit")
         self.assertIn("A01", f["owasp_top10_2021"])  # CWE-862 tagged from standards data
 
-    def test_confirmed_requires_container_repro(self):
-        good = dict(CAND, evidence={"reproducing_test": "pytest repro.py", "reproduced_in": "container"},
-                    verifier={"verdict": "confirmed", "notes": "", "reject_reason": ""})
-        r = self.emit(candidates(candidates=[good], audit={**candidates()["audit"], "validation_environment": "container"}))
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(json.load(open(self.out))["findings"][0]["verdict"], "confirmed")
-        # same claim without a container is downgraded, never believed
-        host = dict(CAND, evidence={"reproducing_test": "pytest repro.py", "reproduced_in": "host"},
-                    verifier={"verdict": "confirmed", "notes": "", "reject_reason": ""})
-        r = self.emit(candidates(candidates=[host]))
+    def test_self_reported_container_claim_is_never_confirmed(self):
+        # Replaces the pre-0.5 test that asserted self-reported metadata could confirm a finding (the evidence-integrity bug).
+        claim = dict(CAND, evidence={"reproducing_test": "pytest repro.py", "reproduced_in": "container"},
+                     verifier={"verdict": "confirmed", "notes": "", "reject_reason": ""})
+        r = self.emit(candidates(candidates=[claim], audit={**candidates()["audit"], "validation_environment": "container"}))
         self.assertEqual(r.returncode, 0, r.stderr)
         f = json.load(open(self.out))["findings"][0]
         self.assertEqual(f["verdict"], "needs_validation")
+        self.assertEqual(f["evidence"]["evidence_status"], "legacy_unverified")
         self.assertIn("downgraded", f["evidence"]["validation_note"])
 
     def test_rejected_needs_reason(self):

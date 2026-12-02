@@ -212,8 +212,13 @@ def validate(doc: dict) -> List[str]:
             errs.append(f"{w}: line should be int")
         if f.get("verdict") == "rejected" and not f.get("triage_reason"):
             errs.append(f"{w}: rejected needs triage_reason")
-        if f.get("verdict") == "confirmed" and not (f.get("evidence") or {}).get("reproducing_test"):
-            errs.append(f"{w}: confirmed needs evidence.reproducing_test")
+        if f.get("verdict") == "confirmed":
+            ev = f.get("evidence") or {}
+            # Structural check only: the document cannot prove the execution happened. `emit_findings.py` runs the
+            # trusted verifier (sdi_drift.evidence) and is the only writer of evidence_status == "verified".
+            # A self-reported reproducing_test alone is legacy and is never accepted as confirmed.
+            if ev.get("evidence_status") != "verified" or not ev.get("evidence_id"):
+                errs.append(f"{w}: confirmed needs a verified evidence record (evidence.evidence_status == 'verified' and evidence.evidence_id); self-reported reproducing_test is legacy and not accepted")
     return errs
 
 

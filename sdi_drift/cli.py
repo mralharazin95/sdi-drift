@@ -164,6 +164,24 @@ def main(argv: Optional[List[str]] = None) -> int:
     ev.add_argument("--semgrep-config", action="append", default=[])
     ev.add_argument("--json", dest="json_out")
     ev.add_argument("--markdown")
+    er = sub.add_parser("evidence-run", help="trusted runner: execute a proposed reproduction test in a read-only, no-network Docker sandbox and write an sdi-evidence/1 record to a store outside the repo (fails closed without Docker)")
+    er.add_argument("--repo", required=True)
+    er.add_argument("--store", required=True, help="trusted evidence directory, must NOT be inside the repo or writable by the agent")
+    er.add_argument("--run-id", required=True)
+    er.add_argument("--fingerprint", required=True, help="finding id from emit_findings output")
+    er.add_argument("--test", required=True, help="repo-relative path of the proposed reproduction test")
+    er.add_argument("--runner", default="python", choices=["python", "pytest", "unittest"])
+    er.add_argument("--image", default="python:3.12-slim")
+    er.add_argument("--timeout", type=int, default=120)
+    er.add_argument("--key-file", help="HMAC key file to sign the record (or SDI_EVIDENCE_KEY_FILE)")
+    ve = sub.add_parser("verify-evidence", help="re-verify one evidence record; exit 0 only if every confirmation gate passes")
+    ve.add_argument("--repo", required=True)
+    ve.add_argument("--store", required=True)
+    ve.add_argument("--run-id", required=True)
+    ve.add_argument("--fingerprint", required=True)
+    ve.add_argument("--evidence-id", required=True)
+    ve.add_argument("--strict", action="store_true", help="require a signed record")
+    ve.add_argument("--key-file")
     v = sub.add_parser("validate", help="check a findings.json against the sdi-findings/1 schema")
     v.add_argument("file")
     rf = sub.add_parser("eval-realfix", help="scan the files touched by real CVE fix commits (OSV sample) at the vulnerable and fixed revisions")
@@ -236,6 +254,23 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"{name}: TPR {t['TPR']:.1%} FPR {t['FPR']:.1%} score {t['score']:+.3f}")
         return 0
 
+    if a.mode == "evidence-run":
+        from . import evidence as E
+        from .sandbox import resolve
+        try:
+            rec = E.run_reproduction(E.Request(a.runner, a.test, a.fingerprint), a.repo, a.store, a.run_id,
+                                     sandbox=resolve("auto", image=a.image), timeout=a.timeout, key=E.load_key(a.key_file))
+        except (PermissionError, OSError, ValueError) as e:
+            print(f"sdi-drift: error: {e}", file=sys.stderr)
+            return 2
+        print(f"evidence {rec['evidence_id']}: execution_status={rec['execution_status']} observed_outcome={rec['observed_outcome'] or '-'}"
+              + (f" ({rec['note']})" if rec.get("note") else ""))
+        return 0 if rec["execution_status"] == "completed" else 3
+    if a.mode == "verify-evidence":
+        from . import evidence as E
+        v = E.verify_evidence(a.evidence_id, a.store, a.repo, a.run_id, a.fingerprint, strict=a.strict, key=E.load_key(a.key_file))
+        print("VERIFIED" if v.ok else "REJECTED: " + "; ".join(v.reasons))
+        return 0 if v.ok else 3
     if a.mode == "validate":
         try:
             errs = validate_findings(json.load(open(a.file, encoding="utf-8")))
