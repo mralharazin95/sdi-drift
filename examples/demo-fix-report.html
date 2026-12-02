@@ -1,0 +1,43 @@
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Repair report</title><style>
+:root{--bg:#0b1020;--card:#131a30;--ink:#e8ecf8;--mute:#93a0c4;--line:#232c4a;--ok:#2ecc9a;--bad:#ff6b7a;--warn:#ffc857;--acc:#6ea8ff}
+@media(prefers-color-scheme:light){:root{--bg:#f4f6fc;--card:#fff;--ink:#12182e;--mute:#58627f;--line:#dfe4f2;--ok:#0f9d6e;--bad:#d6334a;--warn:#b57a00;--acc:#2f6fed}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 -apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif}
+.wrap{max-width:1040px;margin:0 auto;padding:32px 20px 60px}
+h1{font-size:28px;margin:0 0 4px;letter-spacing:-.02em}h2{font-size:17px;margin:34px 0 12px}
+.sub{color:var(--mute);margin:0 0 20px}.ar{font-size:14px;color:var(--mute)}
+.pill{display:inline-block;padding:5px 12px;border-radius:999px;font-weight:600;font-size:13px;border:1px solid var(--line)}
+.tb{color:var(--bad);font-weight:600}.tg{color:var(--ok);font-weight:600}.ok{color:var(--ok);border-color:var(--ok)}.bad{color:var(--bad);border-color:var(--bad)}.warn{color:var(--warn);border-color:var(--warn)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:18px 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px}
+.card b{display:block;font-size:26px;letter-spacing:-.02em}.card span{color:var(--mute);font-size:12px;text-transform:uppercase;letter-spacing:.06em}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);font-size:13.5px}th{color:var(--mute);font-weight:600}
+tr:last-child td{border-bottom:0}.num{text-align:right;font-variant-numeric:tabular-nums}
+.chip{display:inline-block;margin:2px 4px 2px 0;padding:2px 9px;border-radius:8px;font-size:12px;background:rgba(255,107,122,.12);color:var(--bad)}
+.chip.g{background:rgba(46,204,154,.12);color:var(--ok)}
+details{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 16px;margin:10px 0}summary{cursor:pointer;font-weight:600}
+pre{overflow:auto;background:rgba(110,125,160,.14);padding:12px;border-radius:10px;font-size:12px;line-height:1.45}
+.box{border:1px solid var(--warn);border-radius:14px;padding:14px 18px;background:rgba(255,200,87,.07)}
+.box ul{margin:6px 0 0 18px;padding:0}footer{margin-top:40px;padding-top:16px;border-top:1px solid var(--line);color:var(--mute);font-size:13px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}
+svg text{fill:var(--mute);font-size:11px}
+</style><body><div class=wrap><h1>Repair report</h1><p class=sub>sdi-drift: did the security of this code get better or worse between AI edits?</p><p class=ar dir=rtl>هل صار الكود أقل أمانا بين جولات التعديل بالذكاء الاصطناعي؟</p><p><span class="pill ok">all targeted findings absent under the scanner above, tests passing; human review required</span></p><div class=grid><div class=card><span>Targeted findings</span><b>1</b></div><div class=card><span>Still present</span><b>0</b></div><div class=card><span>Rounds accepted</span><b>1/2</b></div><div class=card><span>Score before</span><b>6.0</b></div><div class=card><span>Score after</span><b>0</b></div><div class=card><span>Repair-induced drift</span><b>4.5</b></div><div class=card><span>Ledger intact</span><b>yes</b></div></div><h2>Score by round</h2><div class=card><svg viewBox="0 0 920 240" width="100%" role="img" aria-label="Weighted score per snapshot"><line x1="36" x2="884" y1="204.0" y2="204.0" stroke="var(--line)"/><text x="4" y="208.0">0.0</text><line x1="36" x2="884" y1="162.0" y2="162.0" stroke="var(--line)"/><text x="4" y="166.0">1.7</text><line x1="36" x2="884" y1="120.0" y2="120.0" stroke="var(--line)"/><text x="4" y="124.0">3.4</text><line x1="36" x2="884" y1="78.0" y2="78.0" stroke="var(--line)"/><text x="4" y="82.0">5.2</text><line x1="36" x2="884" y1="36.0" y2="36.0" stroke="var(--line)"/><text x="4" y="40.0">6.9</text><polygon points="36,204 36.0,57.9 460.0,94.4 884.0,204.0 884.0,204" fill="var(--acc)" opacity=".12"/><polyline points="36.0,57.9 460.0,94.4 884.0,204.0" fill="none" stroke="var(--acc)" stroke-width="2.5"/><circle cx="36.0" cy="57.9" r="4.5" fill="var(--acc)"><title>start: 6.00</title></circle><text x="36.0" y="228" text-anchor="middle">start</text><circle cx="460.0" cy="94.4" r="4.5" fill="var(--acc)"><title>round 1: 4.50</title></circle><text x="460.0" y="228" text-anchor="middle">round 1</text><circle cx="884.0" cy="204.0" r="4.5" fill="var(--acc)"><title>round 2: 0.00</title></circle><text x="884.0" y="228" text-anchor="middle">round 2</text></svg></div><h2>Evidence</h2><div class=card><div>Scanner: <code>fake 1 ruleset db7969b7bc2b</code></div><div>Base commit: <code>f7afc2f1f057</code> &nbsp; Branch: <code>sdi-drift/fix-20261202-021550</code></div></div><h2>Rounds</h2><details open><summary>Round 1 <span class="pill bad">rejected</span> &nbsp;<small>2 lines changed</small></summary><div><span class=chip>1 new finding(s) introduced by the patch</span><span class=chip>tests fail after the patch</span></div><pre>diff --git a/app.py b/app.py
+index e8b94d8..67a08d4 100644
+--- a/app.py
++++ b/app.py
+@@ -13,4 +13,4 @@ def c():
+     return 3
+ 
+ 
+-PASSWORD = &#x27;hunter2&#x27;
++Q = &#x27;SELECT &#x27; + os.environ[&#x27;X&#x27;]
+</pre><small>ledger hash 5190c728ca5ef572</small></details><details ><summary>Round 2 <span class="pill ok">accepted</span> &nbsp;<small>2 lines changed</small></summary><div><span class="chip g">all gates passed</span></div><pre>diff --git a/app.py b/app.py
+index e8b94d8..4dde01a 100644
+--- a/app.py
++++ b/app.py
+@@ -13,4 +13,4 @@ def c():
+     return 3
+ 
+ 
+-PASSWORD = &#x27;hunter2&#x27;
++PASSWORD = os.environ.get(&#x27;PW&#x27;)
+</pre><small>ledger hash a2961b1bb3e93800</small></details><h2>What this does not tell you</h2><div class=box><ul><li>It measures scanner findings. It does not prove the code is secure or that a vulnerability was truly removed.</li><li>A finding that is absent may be absent because the scan scope or ruleset changed. Comparability checks reduce, but do not remove, that risk.</li><li>Passing tests show the tests pass, not that behaviour is preserved.</li><li>A human must review any repair branch before merging. The tool never merges or pushes.</li><li>Run untrusted agents and test commands in a sandbox. This tool is not a sandbox.</li></ul></div><footer><span>sdi-drift by <b>Mahmoud J. M. Alharazin</b></span><span>Security Drift Index. Offline report, no external assets.</span></footer></div></body></html>

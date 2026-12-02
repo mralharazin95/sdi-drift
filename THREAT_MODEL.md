@@ -1,0 +1,21 @@
+# Threat model (v0.2)
+
+**Assets:** your working tree, credentials and home directory, the repair branch, the scan evidence.
+
+**Attacker:** a coding agent that makes mistakes, and any text that injects instructions into it (issue text, scanner messages, file contents).
+
+| Control | Stops | Does not stop |
+|---|---|---|
+| Diff scope allowlist, line cap | edits outside target files, huge rewrites | harmful edits inside allowed files |
+| Protected tests, CI, scanner config | weakening tests or the scanner to pass | logic bugs the tests do not cover |
+| Suppression-marker, deletion, symlink, mode gates | silencing findings, deleting code, link tricks | obfuscation a scanner cannot see |
+| Same scanner and ruleset, no new findings | apples-to-oranges comparisons | issues the scanner does not detect |
+| No shell, timeouts, env allowlist | shell injection, runaway jobs, env secret leaks | an agent with network or file access outside the worktree |
+| Fresh-checkout re-verify, double baseline scan | untracked/ignored-file dependencies, unstable scanner output | same blind spots as the scanner |
+| Tool alone commits; no merge or push | silent changes to your branches | you merging without reading the diff |
+| Hash-chained ledger | accidental corruption, partial edits | whole-file rewrite (unsigned) |
+| Brief fencing, secret redaction | some leaks and injections (best-effort) | determined prompt injection |
+
+**Out of scope:** sandboxing. A git worktree shares `.git/hooks` and `.git/config` with the main repo, and the test command runs agent-written code. Run `fix` in a container or VM with no network. Hook and config integrity checks are planned.
+
+No claim of security is made. SDI weights are a heuristic.

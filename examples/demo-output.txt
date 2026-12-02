@@ -1,0 +1,7 @@
+step  from -> to                                   score    SDI   cumul  new/gone/back  comparable
+1     01_clean.sarif -> 02_secret_added.sarif      6.00  +6.00  +6.00  1/0/0        yes
+2     02_secret_added.sarif -> 03_sqli_added.sar  10.50  +4.50 +10.50  1/0/0        yes
+3     03_sqli_added.sarif -> 04_sqli_fixed.sarif   6.00  -4.50  +6.00  0/1/0        yes
+4     04_sqli_fixed.sarif -> 05_sqli_back.sarif   10.50  +4.50 +10.50  0/0/1        yes
+
+peak drift: +10.50   gross regression: 15.00   reintroduced findings: 1   disappearances not credited: 0

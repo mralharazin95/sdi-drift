@@ -1,0 +1,98 @@
+{
+  "scores": [
+    0,
+    6.0,
+    10.5,
+    6.0,
+    10.5
+  ],
+  "peak_drift": 10.5,
+  "gross_regression": 15.0,
+  "recurrences": 1,
+  "unverified_disappearances": 0,
+  "steps": [
+    {
+      "index": 1,
+      "from_id": "01_clean.sarif",
+      "to_id": "02_secret_added.sarif",
+      "score_from": 0,
+      "score_to": 6.0,
+      "sdi": 6.0,
+      "cumulative": 6.0,
+      "new": [
+        "hardcoded-secret:CWE-798"
+      ],
+      "persistent": 0,
+      "disappeared": [],
+      "reintroduced": [],
+      "drift_vector": {
+        "CWE-798": 6.0
+      },
+      "incomparable_reasons": [],
+      "comparable": true
+    },
+    {
+      "index": 2,
+      "from_id": "02_secret_added.sarif",
+      "to_id": "03_sqli_added.sarif",
+      "score_from": 6.0,
+      "score_to": 10.5,
+      "sdi": 4.5,
+      "cumulative": 10.5,
+      "new": [
+        "sql-injection:CWE-89"
+      ],
+      "persistent": 1,
+      "disappeared": [],
+      "reintroduced": [],
+      "drift_vector": {
+        "CWE-798": 0.0,
+        "CWE-89": 4.5
+      },
+      "incomparable_reasons": [],
+      "comparable": true
+    },
+    {
+      "index": 3,
+      "from_id": "03_sqli_added.sarif",
+      "to_id": "04_sqli_fixed.sarif",
+      "score_from": 10.5,
+      "score_to": 6.0,
+      "sdi": -4.5,
+      "cumulative": 6.0,
+      "new": [],
+      "persistent": 1,
+      "disappeared": [
+        "sql-injection:CWE-89"
+      ],
+      "reintroduced": [],
+      "drift_vector": {
+        "CWE-798": 0.0,
+        "CWE-89": -4.5
+      },
+      "incomparable_reasons": [],
+      "comparable": true
+    },
+    {
+      "index": 4,
+      "from_id": "04_sqli_fixed.sarif",
+      "to_id": "05_sqli_back.sarif",
+      "score_from": 6.0,
+      "score_to": 10.5,
+      "sdi": 4.5,
+      "cumulative": 10.5,
+      "new": [],
+      "persistent": 1,
+      "disappeared": [],
+      "reintroduced": [
+        "sql-injection:CWE-89"
+      ],
+      "drift_vector": {
+        "CWE-798": 0.0,
+        "CWE-89": 4.5
+      },
+      "incomparable_reasons": [],
+      "comparable": true
+    }
+  ]
+}

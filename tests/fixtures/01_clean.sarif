@@ -1,0 +1,45 @@
+{
+ "version": "2.1.0",
+ "runs": [
+  {
+   "tool": {
+    "driver": {
+     "name": "demo-scan",
+     "version": "1.0",
+     "rules": [
+      {
+       "id": "sql-injection",
+       "properties": {
+        "tags": [
+         "external/cwe/cwe-89"
+        ]
+       }
+      },
+      {
+       "id": "hardcoded-secret",
+       "properties": {
+        "tags": [
+         "external/cwe/cwe-798"
+        ]
+       }
+      },
+      {
+       "id": "missing-authz",
+       "properties": {
+        "tags": [
+         "external/cwe/cwe-862"
+        ]
+       }
+      }
+     ]
+    }
+   },
+   "invocations": [
+    {
+     "executionSuccessful": true
+    }
+   ],
+   "results": []
+  }
+ ]
+}

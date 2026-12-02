@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sdi-drift"
+version = "0.3.0"
+description = "Track security drift across iterations of AI-assisted code edits, from SARIF scans."
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Mahmoud J. M. Alharazin" }]
+requires-python = ">=3.9"
+dependencies = []
+keywords = ["security", "sarif", "ai-coding-agents", "semgrep", "sast", "security-drift", "agent-skill"]
+
+[project.scripts]
+sdi-drift = "sdi_drift.cli:main"
+
+[tool.setuptools]
+packages = ["sdi_drift"]

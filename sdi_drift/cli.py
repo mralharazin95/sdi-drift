@@ -1,0 +1,218 @@
+"""Command line interface: `sdi-drift run` and `sdi-drift git`."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import shlex
+import subprocess
+import sys
+import tempfile
+from typing import List, Optional
+
+from . import __version__
+from .core import Report, Weights, analyze, evaluate_policy, noise
+from .html import render_html
+from .sarif import Provenance, Snapshot, load_sarif
+
+
+def render_text(r: Report, explain: bool = False) -> str:
+    lines = ["step  from -> to                                   score    SDI   cumul  new/gone/back  comparable"]
+    for s in r.steps:
+        lines.append(
+            f"{s.index:<5} {(s.from_id + ' -> ' + s.to_id)[:42]:<42} {s.score_to:>6.2f} {s.sdi:>+6.2f} "
+            f"{s.cumulative:>+6.2f}  {len(s.new)}/{len(s.disappeared)}/{len(s.reintroduced):<8} "
+            f"{'yes' if s.comparable else 'NO'}"
+        )
+        for why in s.incomparable_reasons:
+            lines.append(f"      ! {why}")
+        if explain:
+            for c in s.contributors:
+                lines.append(f"      {c['effect']:+6.2f}  {c['kind']:<12} {c['rule'].split('.')[-1][:40]} {c['cwe']} {c['file']}:{c['line']}")
+    lines.append("")
+    lines.append(f"peak drift: {r.peak_drift:+.2f}   gross regression: {r.gross_regression:.2f}   "
+                 f"reintroduced findings: {r.recurrences}   disappearances not credited: {r.unverified_disappearances}")
+    return "\n".join(lines)
+
+
+def render_markdown(r: Report) -> str:
+    out = ["### Security drift (sdi-drift)", "",
+           "| Step | Snapshot | SDI | Cumulative | New | Gone | Reintroduced | Comparable |",
+           "|---|---|---|---|---|---|---|---|"]
+    for s in r.steps:
+        out.append(f"| {s.index} | `{s.to_id}` | {s.sdi:+.2f} | {s.cumulative:+.2f} | {len(s.new)} | "
+                   f"{len(s.disappeared)} | {len(s.reintroduced)} | {'yes' if s.comparable else 'no'} |")
+    out += ["", f"Peak drift {r.peak_drift:+.2f}. Gross regression {r.gross_regression:.2f}. "
+                f"Reintroduced findings: {r.recurrences}. "
+                f"Disappearances not credited (scan not comparable): {r.unverified_disappearances}."]
+    for s in r.steps:
+        for why in s.incomparable_reasons:
+            out.append(f"- Step {s.index}: {why}")
+    return "\n".join(out) + "\n"
+
+
+def _git(args: List[str], cwd: str) -> str:
+    return subprocess.run(["git"] + args, cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+
+def config_hash(cmd: str, src: str, config_files: List[str]) -> str:
+    """Hash of the scan command template and the scanner config files as they are in `src`."""
+    h = hashlib.sha256(cmd.encode())
+    for rel in sorted(config_files):
+        p = os.path.join(src, rel)
+        h.update(rel.encode())
+        if os.path.isfile(p):
+            h.update(open(p, "rb").read())
+    return h.hexdigest()[:12]
+
+
+def snapshots_from_git(repo: str, rev_range: str, cmd: str, loc: int = 0, config_files: Optional[List[str]] = None) -> List[Snapshot]:
+    """Scan each commit in rev_range (oldest first) in a throwaway worktree.
+
+    `cmd` is split with shlex (no shell). {src} is the worktree, {out} the SARIF path.
+    """
+    base, _, _ = rev_range.partition("..")
+    commits = _git(["rev-list", "--reverse", rev_range], repo).split()
+    if base:
+        commits.insert(0, _git(["rev-parse", base], repo).strip())
+    snaps = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for c in commits:
+            wt = os.path.join(tmp, "wt-" + c[:10])
+            out = os.path.join(tmp, "out-" + c[:10] + ".sarif")
+            _git(["worktree", "add", "--detach", wt, c], repo)
+            try:
+                argv = [a.replace("{src}", wt).replace("{out}", out) for a in shlex.split(cmd)]
+                proc = subprocess.run(argv, cwd=wt, capture_output=True, text=True)
+                if os.path.exists(out):
+                    snap = load_sarif(out, snapshot_id=c[:10], loc_effective=loc, root=wt)
+                    if proc.returncode not in (0, 1):
+                        snap.provenance.executed_ok = False
+                else:
+                    snap = Snapshot(snapshot_id=c[:10], provenance=Provenance(executed_ok=False))
+                snap.config_hash = config_hash(cmd, wt, config_files or [])
+                snaps.append(snap)
+            finally:
+                _git(["worktree", "remove", "--force", wt], repo)
+    return snaps
+
+
+def _common(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--weights", help="JSON file with cwe_weights / severity_multipliers")
+    p.add_argument("--json", dest="json_out", help="write full report as JSON")
+    p.add_argument("--markdown", help="write a Markdown summary (good for PR comments)")
+    p.add_argument("--html", help="write a single-file offline HTML report")
+    p.add_argument("--explain", action="store_true", help="list the individual findings that moved the score at each step")
+    p.add_argument("--fail-on-step", type=float, help="exit 1 if any single step SDI exceeds this")
+    p.add_argument("--fail-on-cumulative", type=float, help="exit 1 if drift from the first snapshot exceeds this")
+    p.add_argument("--fail-on-incomparable", action="store_true",
+                   help="exit 1 if any step compares scans that are not like for like")
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    ap = argparse.ArgumentParser(prog="sdi-drift", description=__doc__)
+    ap.add_argument("--version", action="version", version=__version__)
+    sub = ap.add_subparsers(dest="mode", required=True)
+    f = sub.add_parser("fix", help="EXPERIMENTAL: evidence-gated repair loop around an external coding agent (never merges or pushes)")
+    f.add_argument("--repo", default=".")
+    f.add_argument("--scan-cmd", required=True, help='scanner command, uses {src} and {out}')
+    f.add_argument("--test-cmd", required=True, help="test command, run in the worktree; must exit 0")
+    f.add_argument("--agent-cmd", required=True, help="your coding agent command; uses {brief} (markdown), {brief_json}, {src}")
+    f.add_argument("--since", help="only repair findings introduced after this revision (default: all findings at HEAD)")
+    f.add_argument("--max-rounds", type=int, default=3)
+    f.add_argument("--max-lines", type=int, default=200, help="reject patches larger than this")
+    f.add_argument("--timeout", type=int, default=900, help="seconds per command")
+    f.add_argument("--protect", action="append", default=[], help="extra glob the agent may not touch (repeatable)")
+    f.add_argument("--allow", action="append", default=[], help="extra glob the agent may touch besides files in the brief")
+    f.add_argument("--pass-env", action="append", default=[], help="environment variable to pass to commands (default: none beyond PATH/HOME/LANG)")
+    f.add_argument("--out", default="sdi-drift-out", help="directory for briefs, ledger and reports")
+    f.add_argument("--weights")
+    f.add_argument("--config-file", action="append", default=[], help="scanner config file in the repo (hashed; protected from agent edits)")
+    f.add_argument("--no-noise-check", action="store_true", help="skip the double baseline scan (not recommended)")
+    f.add_argument("--no-clean-verify", action="store_true", help="skip re-verifying accepted patches in a fresh checkout (not recommended)")
+    f.add_argument("--security-test-cmd", action="append", default=[], help="optional test-first gate (repeatable): must FAIL on the baseline and PASS after the patch; keep it out of --test-cmd")
+    f.add_argument("--security-test-file", action="append", default=[], help="glob of the security test files (protected from agent edits)")
+    f.add_argument("--pr-body", help="write a Markdown review bundle (evidence, residual risks, checklist) to this path; the tool never opens a PR")
+    r = sub.add_parser("run", help="compare SARIF files given in iteration order")
+    r.add_argument("sarif", nargs="+", help="SARIF files, oldest first (at least two)")
+    r.add_argument("--root", help="scan root to strip from absolute result paths (when scanners emit absolute URIs)")
+    r.add_argument("--loc", help="comma-separated effective LOC per snapshot (enables per-kLOC scoring)")
+    _common(r)
+    g = sub.add_parser("git", help="scan each commit of a range with an external scanner")
+    g.add_argument("--repo", default=".")
+    g.add_argument("--range", required=True, dest="rng", help="e.g. main~5..HEAD")
+    g.add_argument("--cmd", required=True, help='scanner command, e.g. "semgrep scan --config auto --sarif -o {out} {src}"')
+    g.add_argument("--loc", type=int, default=0)
+    g.add_argument("--config-file", action="append", default=[], help="scanner config file in the repo (hashed per commit; a change makes the step not comparable)")
+    n = sub.add_parser("noise", help="compare two scans of the same unchanged code to measure scanner noise")
+    n.add_argument("sarif", nargs=2)
+    n.add_argument("--root")
+    _common(g)
+    a = ap.parse_args(argv)
+    if a.mode == "fix":
+        from .repair import FixConfig, fix as run_fix
+        try:
+            cfg = FixConfig(repo=a.repo, scan_cmd=a.scan_cmd, test_cmd=a.test_cmd, agent_cmd=a.agent_cmd, since=a.since,
+                            max_rounds=a.max_rounds, max_lines=a.max_lines, timeout=a.timeout, out_dir=a.out,
+                            protect=a.protect + a.config_file, allow=a.allow, pass_env=a.pass_env,
+                            config_files=a.config_file, noise_check=not a.no_noise_check, clean_verify=not a.no_clean_verify,
+                            security_tests=a.security_test_cmd, security_test_files=a.security_test_file,
+                            weights=Weights.from_json(a.weights) if a.weights else None)
+            res = run_fix(cfg)
+        except (RuntimeError, ValueError, OSError, subprocess.CalledProcessError) as e:
+            print(f"sdi-drift: error: {e}", file=sys.stderr)
+            return 2
+        if a.pr_body:
+            from .repair import pr_body
+            open(a.pr_body, "w", encoding="utf-8").write(pr_body(res))
+        hp = os.path.join(a.out, "report.html")
+        open(hp, "w", encoding="utf-8").write(render_html(fix=res, title="Repair report"))
+        print(f"verdict: {res['verdict']}\nbranch: {res['branch']} (review it, the tool never merges)\n"
+              f"rounds: {len(res['rounds'])}  accepted: {res['accepted_rounds']}  repair-induced drift: {res['repair_induced_drift']}\n"
+              f"ledger: {res['ledger']} (intact: {res['ledger_verified']})\nreport: {hp}")
+        return 0 if res["remaining_targets"] == 0 else 1
+
+    if a.mode == "noise":
+        try:
+            s1, s2 = (load_sarif(p, snapshot_id=os.path.basename(p), root=a.root) for p in a.sarif)
+        except (ValueError, OSError, json.JSONDecodeError) as e:
+            print(f"sdi-drift: error: {e}", file=sys.stderr)
+            return 2
+        n = noise(s1, s2)
+        print(f"findings: {n['findings_a']} vs {n['findings_b']}; only in first: {n['only_in_a']}; only in second: {n['only_in_b']}; unstable fraction: {n['unstable_fraction']:.1%}")
+        print("scanner output is stable on this code" if n["stable"] else "scanner output CHANGED on unchanged code: treat small drift values with caution")
+        return 0 if n["stable"] else 1
+
+    try:
+        w = Weights.from_json(a.weights) if a.weights else Weights()
+        if a.mode == "run":
+            locs = [int(x) for x in a.loc.split(",")] if a.loc else [0] * len(a.sarif)
+            if len(locs) != len(a.sarif):
+                ap.error("--loc needs one value per SARIF file")
+            snaps = [load_sarif(p, snapshot_id=os.path.basename(p), loc_effective=l, root=a.root) for p, l in zip(a.sarif, locs)]
+        else:
+            snaps = snapshots_from_git(a.repo, a.rng, a.cmd, a.loc, a.config_file)
+        report = analyze(snaps, w)
+    except (ValueError, OSError, subprocess.CalledProcessError, json.JSONDecodeError) as e:
+        print(f"sdi-drift: error: {e}", file=sys.stderr)
+        return 2
+
+    print(render_text(report, explain=a.explain))
+    if a.json_out:
+        with open(a.json_out, "w", encoding="utf-8") as f:
+            json.dump(report.to_dict(), f, indent=2)
+    if a.markdown:
+        with open(a.markdown, "w", encoding="utf-8") as f:
+            f.write(render_markdown(report))
+    if a.html:
+        with open(a.html, "w", encoding="utf-8") as f:
+            f.write(render_html(drift=report, explain=a.explain))
+    violations = evaluate_policy(report, a.fail_on_step, a.fail_on_cumulative, a.fail_on_incomparable)
+    for v in violations:
+        print("FAIL:", v, file=sys.stderr)
+    return 1 if violations else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,56 @@
+{
+ "version": "2.1.0",
+ "runs": [
+  {
+   "tool": {
+    "driver": {
+     "name": "demo-scan",
+     "version": "2.0",
+     "rules": [
+      {
+       "id": "sql-injection",
+       "properties": {
+        "tags": [
+         "external/cwe/cwe-89"
+        ]
+       }
+      },
+      {
+       "id": "hardcoded-secret",
+       "properties": {
+        "tags": [
+         "external/cwe/cwe-798"
+        ]
+       }
+      }
+     ]
+    }
+   },
+   "invocations": [
+    {
+     "executionSuccessful": true
+    }
+   ],
+   "results": [
+    {
+     "ruleId": "hardcoded-secret",
+     "level": "error",
+     "locations": [
+      {
+       "physicalLocation": {
+        "artifactLocation": {
+         "uri": "app/config.py"
+        },
+        "region": {
+         "snippet": {
+          "text": "API_KEY = 'abc123'"
+         }
+        }
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
