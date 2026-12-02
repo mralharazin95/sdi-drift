@@ -22,14 +22,20 @@ class RealLike(O.ScriptedAdapter):
 
 
 class Env(Fx):
+    APP = "from flask import Flask\napp = Flask(__name__)\n@app.route('/o/<id>')\ndef o(id):\n    return db.get(id)\n# line5\n"
+
+    def extra_files(self):
+        pass
+
     def setUp(self):
         super().setUp()
-        open(os.path.join(self.repo, "app.py"), "w").write("from flask import Flask\napp = Flask(__name__)\n@app.route('/o/<id>')\ndef o(id):\n    return db.get(id)\n# line5\n")
+        open(os.path.join(self.repo, "app.py"), "w").write(self.APP)
+        self.extra_files()
         git(self.repo, "add", "-A"); git(self.repo, "commit", "-qm", "app")
         self.fp = O.candidate_id(GOOD)
         self.out = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, self.out, True)
         units = COV.derive_units(A.recon(self.repo), "standard")
-        self.hunt = {"candidates": [GOOD], "coverage": [{"unit_id": u["id"], "status": "candidate", "reviewed_paths": ["app.py"], "verification_method": "read", "evidence": ["t"], "limitations": ""} for u in units]}
+        self.hunt = {"candidates": [GOOD], "coverage": [{"unit_id": u["id"], "status": "candidate", "reviewed_paths": [os.path.relpath(os.path.join(d, f), self.repo) for d, _, fs in os.walk(self.repo) if ".git" not in d for f in fs if f.endswith(".py")], "verification_method": "read", "evidence": ["t"], "limitations": ""} for u in units]}
         self.req = E.Request("python", "repro.py", self.fp)
         meta = {"invocations": [{"invocation_id": "inv-h", "role": "hunter:x", "ok": True, "simulated": False},
                                 {"invocation_id": "inv-v", "role": "validator:0", "ok": True, "simulated": False, "adapter": "a", "model": "m", "review_verdict": "approve",
@@ -40,9 +46,18 @@ class Env(Fx):
     def agent(self, cls=O.ScriptedAdapter, **kw):
         return cls(responder(any_hunter=True, hunt=self.hunt, **kw), "h", "m")
 
-    def write_record(self, repo, violated=True, key=KEY, fp=None, **over):
+    def markers(self, fp, reached=True, result="violated", legit="ok", skipped=False, aid="assert-owner-check", evaluated=True):
+        ev = []
+        if reached: ev.append({"event": "reached"})
+        if evaluated: ev.append({"event": "evaluated", "result": result, "assertion_id": aid})
+        if legit: ev.append({"event": "legit", "status": legit})
+        if skipped: ev.append({"event": "skipped"})
+        return "".join(L.ASSERT_PREFIX + json.dumps(dict(m, fingerprint=fp)) + "\n" for m in ev)
+
+    def write_record(self, repo, violated=True, key=KEY, fp=None, mk=None, **over):
         fp = fp or self.fp
-        stdout = (E.OUTCOME_PREFIX + json.dumps({"fingerprint": fp, "outcome": "boundary_violated"}) + "\n").encode() if violated else b"ok\n"
+        mk = self.markers(fp, result="violated" if violated else "prevented") if mk is None else mk
+        stdout = ((E.OUTCOME_PREFIX + json.dumps({"fingerprint": fp, "outcome": "boundary_violated"}) + "\n") if violated else "").encode() + mk.encode() + (b"" if violated else b"ok\n")
         rec = self.record(stdout=stdout, finding_fingerprint=fp, commit_sha=E.git_head(repo), source_tree_hash=E.tree_hash(repo),
                           observed_outcome="boundary_violated" if violated else "", key=key, **over)
         return rec
@@ -69,9 +84,10 @@ class Honest(L.TrustedExecutor):
         git(env.repo, "checkout", "-q", "-b", "sdi-drift/fix-test")
         open(os.path.join(env.repo, "app.py"), "a").write("# patched: owner check\n")
         git(env.repo, "commit", "-qam", "fix"); git(env.repo, "checkout", "-q", "-")
-        led = R.Ledger(os.path.join(env.out, "fix", "ledger.jsonl")); led.add({"event": "x"})
+        led = R.Ledger(os.path.join(env.out, "fix", "ledger.jsonl"), KEY); led.add({"event": "x"})
         return {"branch": "sdi-drift/fix-test", "base": base, "accepted_rounds": 1, "remaining_targets": 0, "evidence_label": "mutation-checked",
-                "ledger": led.path, "score_before": 0.4, "score_after": 0.1, "repair_induced_drift": 0.0}
+                "ledger": led.path, "scanner": "semgrep 1.0", "differential_scanners": ["bandit 1.7"], "test_backed": True,
+                "rounds": [{"round": 1, "verdict": "accepted", "clean_checkout": True, "mutation_check": True}], "score_before": 0.4, "score_after": 0.1, "repair_induced_drift": 0.0}
 
 
 class Cfg:

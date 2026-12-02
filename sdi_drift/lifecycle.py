@@ -30,13 +30,88 @@ import subprocess
 import tempfile
 from typing import Dict, List, Optional
 
+from enum import Enum
+from . import attest as AT
 from . import evidence as E
 from . import findings as F
 from . import orchestrate as O
 
 STAGES = ("discover", "validate", "verify", "measure", "remediate", "reverify", "report")
-_ABSENCE_OK = ("observed outcome does not show", "collected stdout does not contain the expected outcome line",
-               "review approval does not match the evidence (commit_sha)")   # the approval was for the pre-patch commit; run, test hash and signature are still checked
+ASSERT_PREFIX = "SDI-ASSERT "
+
+
+class Absence(str, Enum):
+    """Typed, stable outcomes of the positive security-assertion check on a patched revision (NEW-08). Text is never matched."""
+    PREVENTED = "prevented"
+    STILL_VIOLATES = "still_violates"
+    NOT_REACHED = "assertion_not_reached"
+    NOT_EVALUATED = "assertion_not_evaluated"
+    SKIPPED = "test_skipped"
+    NO_MARKERS = "no_assertion_markers"
+    ASSERTION_CHANGED = "assertion_changed"
+    LEGIT_BROKEN = "legitimate_functionality_broken"
+    CRASH = "crash_or_nonzero_exit"
+    TIMEOUT = "timeout"
+    TEST_CHANGED = "test_changed"
+    WRONG_COMMIT = "wrong_commit"
+    WRONG_BINDING = "wrong_binding"
+    TREE_UNCHANGED = "tree_unchanged"
+    GATE_FAILED = "trusted_gate_failed"
+    NO_RECORD = "no_record"
+    REVOKED = "evidence_revoked"
+    PRE_NOT_POSITIVE = "reproduction_not_positive"
+
+
+# reasons from the evidence verifier that are expected (and only those) when the violation is correctly absent; exact equality, never a prefix
+_ABSENCE_TOLERATED = {E.R_NO_OUTCOME, E.R_NO_OUTCOME_LINE, E.R_APPROVAL_MISMATCH + " (commit_sha)"}
+
+
+def revoked_ids(store: str) -> set:
+    """Evidence revocation: ids listed in <store>/revoked-evidence.json are never accepted, whatever their signature says."""
+    try:
+        d = json.load(open(os.path.join(store, "revoked-evidence.json"), encoding="utf-8"))
+        return {x for x in d if isinstance(x, str)} if isinstance(d, list) else set()
+    except (OSError, ValueError):
+        return set()
+
+
+def assertion_markers(store: str, rec: dict, fingerprint: str) -> dict:
+    """Parse the typed `SDI-ASSERT {json}` lines from the record's collected stdout artifact for this fingerprint."""
+    out = {"reached": False, "evaluated": [], "assertion_ids": set(), "legit": [], "skipped": False, "any": False}
+    arts = [a for a in (rec.get("artifacts") or []) if isinstance(a, dict) and str(a.get("path", "")).endswith(".stdout")]
+    if not arts:
+        return out
+    try:
+        data = open(os.path.join(os.path.realpath(store), arts[0]["path"]), "rb").read().decode("utf-8", "replace")
+    except OSError:
+        return out
+    for line in data.splitlines():
+        if not line.startswith(ASSERT_PREFIX):
+            continue
+        try:
+            m = json.loads(line[len(ASSERT_PREFIX):])
+        except ValueError:
+            continue
+        if not isinstance(m, dict) or m.get("fingerprint") != fingerprint:
+            continue
+        out["any"] = True
+        ev = m.get("event")
+        if ev == "reached":
+            out["reached"] = True
+        elif ev == "evaluated" and m.get("result") in ("violated", "prevented"):
+            out["evaluated"].append(m["result"]); out["assertion_ids"].add(str(m.get("assertion_id", "")))
+        elif ev == "legit":
+            out["legit"].append(m.get("status"))
+        elif ev == "skipped":
+            out["skipped"] = True
+    return out
+
+
+def positive_pre(store: str, rec: dict, fingerprint: str) -> dict:
+    """The reproduction itself must show the assertion reached, evaluated and violated (otherwise there is nothing to compare against)."""
+    m = assertion_markers(store, rec, fingerprint)
+    ok = m["reached"] and m["evaluated"] == ["violated"] and len(m["assertion_ids"]) == 1 and "" not in m["assertion_ids"] and not m["skipped"]
+    return {"ok": ok, "assertion_id": next(iter(m["assertion_ids"])) if ok else None, "legit": m["legit"]}
 
 
 class TrustedExecutor:
@@ -48,6 +123,11 @@ class TrustedExecutor:
     def repair(self, cfg) -> dict:
         from . import repair
         return repair.fix(cfg)
+
+    def attest(self, res: dict, cfg, repo: str, run_id: str, fingerprints: List[str], protected_tests: List[str], key: Optional[bytes], out_dir: str) -> str:
+        """Sign the repair provenance (see attest.issue). The lifecycle verifies the result independently with attest.verify."""
+        return AT.issue(res, cfg, repo, run_id, fingerprints, protected_tests, key or b"", "sdi-drift-trusted-executor",
+                        {"sandbox": getattr(cfg, "sandbox", None), "max_rounds": getattr(cfg, "max_rounds", None)}, os.path.join(out_dir, "attestations"))
 
 
 def _git(args: List[str], cwd: str) -> str:
@@ -68,40 +148,65 @@ def _record(store: str, eid: str) -> Optional[dict]:
         return None
 
 
-def verify_reproduction(eid, store: str, repo: str, run_id: str, fingerprint: str, key: Optional[bytes], strict: bool, consumed: set) -> Dict:
+def verify_reproduction(eid, store: str, repo: str, run_id: str, fingerprint: str, key: Optional[bytes], strict: bool, consumed: set, max_age=None) -> Dict:
     """Trusted reproduction check for one candidate. Uses the real enforce_evidence boundary and the fresh (revision-bound) view."""
     doc = {"schema": F.SCHEMA, "run": {"target": repo}, "tools": [], "coverage_gaps": [], "metrics": {},
            "findings": [{"id": fingerprint, "verdict": "confirmed", "evidence": {"evidence_id": eid if isinstance(eid, str) else "", "evidence_status": "verified"}}]}
+    if isinstance(eid, str) and eid in revoked_ids(store):
+        return {"ok": False, "reasons": ["evidence record was revoked"], "doc": None}
     vd, report = F.enforce_evidence(doc, store, repo, run_id, strict=strict, key=key, require_review=True, register=True)
-    view = F.fresh_view(vd, repo)["findings"][0]
+    view = F.fresh_view(vd, repo, max_age)["findings"][0]
     ok = view["verdict"] == "confirmed" and not report["downgraded"]
-    return {"ok": ok, "reasons": [r for d in report["downgraded"] for r in d["reasons"]] or ([] if ok else [view.get("evidence", {}).get("validation_note", "not confirmed")])}
+    return {"ok": ok, "doc": vd if ok else None,
+            "reasons": [r for d in report["downgraded"] for r in d["reasons"]] or ([] if ok else [view.get("evidence", {}).get("validation_note", "not confirmed")])}
 
 
 def verify_absence(eid, store: str, clone: str, run_id: str, fingerprint: str, key: Optional[bytes], strict: bool, pre: dict, patched_head: str) -> Dict:
-    """The patched tree no longer reproduces: every integrity/isolation/provenance gate of a normal record holds, EXCEPT that the violation
-    outcome is absent. Any other failed gate (crash, timeout, no sandbox, tampering) means this is not a verified fix."""
+    """Positive verification that the repair prevented the violation (NEW-08). Absence of the outcome marker is NOT enough. Required:
+    every integrity/isolation/provenance gate of a normal record except the violation outcome; the SAME approved assertion (same test hash,
+    same assertion id) reached and evaluated on the patched revision with result `prevented`; legitimate functionality reported ok; not
+    skipped; a clean exit. Returns {ok, outcome (Absence), codes, reasons}."""
+    def res(code, why, ok=False):
+        return {"ok": ok, "outcome": code.value, "codes": [code.value], "reasons": why}
     rec = _record(store, eid)
     if rec is None:
-        return {"ok": False, "reasons": ["no such evidence record in the trusted store"]}
+        return res(Absence.NO_RECORD, ["no such evidence record in the trusted store"])
+    if eid in revoked_ids(store):
+        return res(Absence.REVOKED, ["evidence record was revoked"])
     v = E.verify_evidence(eid, store, clone, run_id, fingerprint, strict=strict, key=key, require_review=True, register=False)
-    other = [r for r in v.reasons if not any(r.startswith(p) for p in _ABSENCE_OK)]
-    why = list(other)
+    other = [r for r in v.reasons if r not in _ABSENCE_TOLERATED]
+    if other:
+        return res(Absence.GATE_FAILED, other)
     if v.ok:
-        why.append("the violation still reproduces on the patched revision")
-    if rec.get("observed_outcome") not in ("", None):
-        why.append("the record shows an observed outcome")
+        return res(Absence.STILL_VIOLATES, ["the violation still reproduces on the patched revision"])
+    if rec.get("timed_out"):
+        return res(Absence.TIMEOUT, ["the re-run timed out"])
+    if rec.get("exit_status") != 0 or rec.get("execution_status") != "completed":
+        return res(Absence.CRASH, ["the re-run did not complete cleanly"])
     if rec.get("commit_sha") != patched_head:
-        why.append("record is not bound to the patched commit")
+        return res(Absence.WRONG_COMMIT, ["record is not bound to the patched commit"])
     if rec.get("test_file_hash") != pre.get("test_file_hash") or rec.get("test_file") != pre.get("test_file"):
-        why.append("the reproduction test is not byte-identical to the one that reproduced")
+        return res(Absence.TEST_CHANGED, ["the reproduction test is not byte-identical to the one that reproduced"])
     if rec.get("finding_fingerprint") != fingerprint or rec.get("expected_outcome") != pre.get("expected_outcome"):
-        why.append("record is bound to a different finding or assertion")
+        return res(Absence.WRONG_BINDING, ["record is bound to a different finding or assertion"])
     if rec.get("source_tree_hash") == pre.get("source_tree_hash"):
-        why.append("the patched tree is identical to the unpatched tree")
-    if rec.get("exit_status") != 0 or rec.get("execution_status") != "completed" or rec.get("timed_out"):
-        why.append("the re-run did not complete cleanly (crash, timeout or non-zero exit is not a fix)")
-    return {"ok": not why, "reasons": why}
+        return res(Absence.TREE_UNCHANGED, ["the patched tree is identical to the unpatched tree"])
+    m = assertion_markers(store, rec, fingerprint)
+    if m["skipped"]:
+        return res(Absence.SKIPPED, ["the test reported itself skipped"])
+    if not m["any"]:
+        return res(Absence.NO_MARKERS, ["no assertion markers: a clean exit without them proves nothing"])
+    if not m["reached"]:
+        return res(Absence.NOT_REACHED, ["the security-sensitive path was not reached"])
+    if not m["evaluated"]:
+        return res(Absence.NOT_EVALUATED, ["the security assertion was not evaluated"])
+    if "violated" in m["evaluated"]:
+        return res(Absence.STILL_VIOLATES, ["the assertion was evaluated and the boundary is still violated"])
+    if m["assertion_ids"] != {pre.get("assertion_id")}:
+        return res(Absence.ASSERTION_CHANGED, ["a different assertion was evaluated than the one that reproduced"])
+    if m["legit"] != ["ok"]:
+        return res(Absence.LEGIT_BROKEN, ["legitimate functionality was not confirmed working"])
+    return res(Absence.PREVENTED, [], ok=True)
 
 
 def _stage(execution="not_run", outcome="not_applicable", reason="", **extra) -> Dict:
@@ -111,7 +216,8 @@ def _stage(execution="not_run", outcome="not_applicable", reason="", **extra) ->
 def run_lifecycle(repo: str, out_dir: str, hunter: O.Adapter, validator: Optional[O.Adapter] = None, critic: Optional[O.Adapter] = None,
                   profile: str = "standard", *, store: Optional[str] = None, run_id: Optional[str] = None, key: Optional[bytes] = None,
                   reproductions: Optional[Dict[str, E.Request]] = None, fix_cfg=None, executor: Optional[TrustedExecutor] = None,
-                  sandbox=None, approved_digests: Optional[List[str]] = None, strict: bool = True, max_invocations: Optional[int] = None) -> Dict:
+                  sandbox=None, approved_digests: Optional[List[str]] = None, strict: bool = True, max_invocations: Optional[int] = None,
+                  max_evidence_age: Optional[float] = None) -> Dict:
     repo = os.path.realpath(repo)
     os.makedirs(out_dir, exist_ok=True)
     ex = executor or TrustedExecutor()
@@ -134,6 +240,7 @@ def run_lifecycle(repo: str, out_dir: str, hunter: O.Adapter, validator: Optiona
     # ---- Verify
     pre: Dict[str, dict] = {}
     consumed: set = set()
+    vdocs: Dict[str, object] = {}
     if not live:
         st["verify"] = _stage("not_applicable", "not_applicable", "no live candidates")
     elif not store or not run_id or not reproductions:
@@ -158,9 +265,14 @@ def run_lifecycle(repo: str, out_dir: str, hunter: O.Adapter, validator: Optiona
             except Exception as e:   # noqa: BLE001 - a crashing executor is a failure, never a reproduction
                 i["note"] = f"reproduction executor error: {type(e).__name__}"; errs += 1; continue
             eid = r.get("evidence_id") if isinstance(r, dict) else None      # only the NAME of a record is taken from the executor
-            vr = verify_reproduction(eid, store, repo, run_id, fp, key, strict, consumed)
-            if vr["ok"]:
-                i["state"] = "reproduced_verified"; i["evidence_id"] = eid; pre[fp] = _record(store, eid) or {}
+            vr = verify_reproduction(eid, store, repo, run_id, fp, key, strict, consumed, max_evidence_age)
+            prec = _record(store, eid) if vr["ok"] else None
+            pp = positive_pre(store, prec, fp) if prec else {"ok": False}
+            if vr["ok"] and not pp["ok"]:
+                i["code"] = Absence.PRE_NOT_POSITIVE.value
+                i["note"] = "reproduction is not positive: the test must report the security path reached and the assertion evaluated as violated (typed assertion markers)"; errs += 1
+            elif vr["ok"]:
+                i["state"] = "reproduced_verified"; i["evidence_id"] = eid; pre[fp] = dict(prec, assertion_id=pp["assertion_id"]); vdocs[fp] = vr["doc"]
             else:
                 i["note"] = "reproduction not verified: " + "; ".join(vr["reasons"])[:200]; errs += 1
         nver = sum(1 for i in live if i["state"] == "reproduced_verified")
@@ -187,11 +299,24 @@ def run_lifecycle(repo: str, out_dir: str, hunter: O.Adapter, validator: Optiona
             fixres = None
             st["remediate"] = _stage("failed", "failed", f"repair loop error: {type(e).__name__}")
         if fixres is not None:
-            probs = _check_fix(fixres, fix_cfg, repo, base_head, [pre[i["id"]].get("test_file", "") for i in elig], out_dir)
+            tests = {pre[i["id"]].get("test_file", ""): pre[i["id"]].get("test_file_hash", "") for i in elig}
+            probs = _check_fix(fixres, fix_cfg, repo, base_head, list(tests), out_dir, key)
+            codes: List[str] = []
+            if not probs:
+                try:
+                    att = ex.attest(fixres, fix_cfg, repo, run_id, [i["id"] for i in elig], list(tests), key, out_dir)
+                    codes = [c.value for c in AT.verify(att, key, repo, run_id, [i["id"] for i in elig], tests, base_head, store=store,
+                                                       ledger_path=fixres.get("ledger"))]
+                except Exception as e:   # noqa: BLE001
+                    codes = [f"attestation_error:{type(e).__name__}"]
+                if codes != [AT.Code.OK.value]:
+                    probs.append("repair provenance not authenticated: " + ",".join(codes))
             if probs:
                 st["remediate"] = _stage("executed", "failed", "; ".join(probs)[:400])
                 for i in elig:
                     i["state"] = "repair_failed"; i["note"] = "repair gates not satisfied: " + "; ".join(probs)[:200]
+                    if codes:
+                        i["code"] = ",".join(codes)
             else:
                 head = _git(["rev-parse", fixres["branch"]], repo)
                 for i in elig:
@@ -218,19 +343,27 @@ def run_lifecycle(repo: str, out_dir: str, hunter: O.Adapter, validator: Optiona
                 eid = r.get("evidence_id") if isinstance(r, dict) else None
                 va = verify_absence(eid, store, clone, run_id, i["id"], key, strict, pre[i["id"]], patched[i["id"]])
             except Exception as e:   # noqa: BLE001
-                va = {"ok": False, "reasons": [f"re-verification error: {type(e).__name__}"]}
+                va = {"ok": False, "reasons": [f"re-verification error: {type(e).__name__}"], "outcome": Absence.GATE_FAILED.value}
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
             if va["ok"]:
                 i["state"] = "repaired_verified"
             else:
-                i["state"] = "repair_failed"; i["note"] = "re-verification failed: " + "; ".join(va["reasons"])[:200]; bad += 1
+                i["state"] = "repair_failed"; i["code"] = va.get("outcome"); i["note"] = "re-verification failed: " + "; ".join(va["reasons"])[:200]; bad += 1
         nrep = sum(1 for i in items if i["state"] == "repaired_verified")
         st["reverify"] = _stage("executed", "successful" if not bad else ("failed" if not nrep else "incomplete"), f"{nrep} repaired and re-verified, {bad} failed", repaired=nrep)
         if bad:
             reasons.append(f"{bad} repair(s) failed re-verification")
+    # ---- Revalidate underlying evidence at decision time (NEW-10): an intact VerifiedDoc is not enough
+    for i in items:
+        if i["state"] == "repaired_verified":
+            vd = vdocs.get(i["id"])
+            v = F.fresh_view(vd, repo, max_evidence_age)["findings"][0] if vd is not None else {"verdict": "needs_validation"}
+            if v.get("verdict") != "confirmed" or i.get("evidence_id") in revoked_ids(store or "") :
+                i["state"] = "evidence_stale"; i["note"] = "the reproduction evidence is stale, revoked or no longer bound to the source revision; re-verify"
+                reasons.append("evidence for " + str(i["id"]) + " is stale or revoked at decision time")
     # ---- Overall
-    unresolved = [i for i in items if i["state"] in ("unresolved", "reproduced_verified", "patched_unverified")]
+    unresolved = [i for i in items if i["state"] in ("unresolved", "reproduced_verified", "patched_unverified", "evidence_stale")]
     failed = [i for i in items if i["state"] in ("repair_failed",)]
     if simulated:
         reasons.append("agents were simulated (derived from the orchestrator invocation log)")
@@ -267,7 +400,7 @@ def E_digest(c: dict) -> str:
     return O.candidate_digest(c)
 
 
-def _check_fix(res: dict, cfg, repo: str, base_head: str, protected_tests: List[str], out_dir: str) -> List[str]:
+def _check_fix(res: dict, cfg, repo: str, base_head: str, protected_tests: List[str], out_dir: str, key: Optional[bytes] = None) -> List[str]:
     """Re-derive repair facts from git and the repair ledger. The result dict is a claim; these are checks."""
     from . import repair
     p: List[str] = []
@@ -297,8 +430,10 @@ def _check_fix(res: dict, cfg, repo: str, base_head: str, protected_tests: List[
     if res.get("evidence_label") != "mutation-checked":
         p.append(f"repair evidence label is {res.get('evidence_label')!r}, not mutation-checked")
     lp = res.get("ledger")
-    if not isinstance(lp, str) or not os.path.isfile(lp) or not repair.verify_ledger(lp):
-        p.append("repair ledger is missing or fails its integrity check")
+    if not key:
+        p.append("no signing key: the repair ledger and provenance cannot be authenticated")
+    if not isinstance(lp, str) or not os.path.isfile(lp) or not repair.verify_ledger(lp, key):
+        p.append("repair ledger is missing or fails its authenticated integrity check")
     return p
 
 
