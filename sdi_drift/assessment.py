@@ -46,10 +46,13 @@ def validate_assessment(doc: Dict, store=None, repo: str = ".", run_id=None, key
         ev = r.get("evidence", [])
         if st in ("assessed_with_evidence", "failed") and not ev:
             errs.append(f"{w}: {st} needs evidence references")
+        if st == "assessed_with_evidence":
+            errs.append(f"{w}: no evidence type in this tool shows that a requirement was satisfied; verified evidence of a vulnerability does not "
+                        "prove any requirement passed. Record this requirement as partially_assessed or inconclusive with the limitations")
         if st in ("assessed_with_evidence", "failed"):
             consumed_here: set = set()
             for j, e in enumerate(ev if isinstance(ev, list) else []):
-                errs.extend(f"{w}.evidence[{j}]: {m}" for m in _check_ref(e, store, repo, run_id, key, strict, std, r))
+                errs.extend(f"{w}.evidence[{j}]: {m}" for m in _check_ref(e, store, repo, run_id, key, strict, std, r, doc.get("assessment_id", "")))
         if st == "assessed_with_evidence" and any(e.get("kind") in ("scanner_rule", "cwe_tag") for e in ev if isinstance(e, dict)):
             errs.append(f"{w}: a scanner rule or CWE tag is not evidence that a requirement passed")
         if st == "partially_assessed" and not str(r.get("limitations", "")).strip():
@@ -87,34 +90,32 @@ def _known_requirements(std: Dict, errs: List[str]):
     return None
 
 
-_BIND = ("standard_id", "standard_version", "requirement_id", "scope", "expected_outcome")
-
-
-def _check_ref(e, store, repo, run_id, key, strict, std=None, req=None) -> List[str]:
-    """An evidence reference must name a record that the trusted verifier accepts. Scanner rules and CWE tags are not evidence."""
+def _check_ref(e, store, repo, run_id, key, strict, std=None, req=None, assessment_id="") -> List[str]:
+    """An evidence reference must name a record the trusted verifier accepts AND a signed assessment-binding record that ties that record to
+    this standard, version, requirement, scope, expected outcome and assessment. Scanner rules and CWE tags are not evidence. The binding
+    relation can only be 'violates': evidence of a violation never shows that a requirement was met."""
     if not isinstance(e, dict):
         return ["reference is not an object"]
     if e.get("kind") != "evidence_record":
         return [f"kind {e.get('kind')!r} cannot support a passed or failed status; only a verified evidence_record can"]
-    eid, fid = e.get("evidence_id"), e.get("finding_id")
-    if not isinstance(eid, str) or not isinstance(fid, str) or not eid or not fid:
-        return ["evidence_id and finding_id are required"]
-    # semantic binding: a valid record must not support an unrelated requirement. The reference must name the exact standard, version,
-    # requirement, scope and expected outcome, and the first three must equal the assessment being validated.
+    eid, fid, bid = e.get("evidence_id"), e.get("finding_id"), e.get("binding_id")
+    if not isinstance(eid, str) or not isinstance(fid, str) or not isinstance(bid, str) or not eid or not fid or not bid:
+        return ["evidence_id, finding_id and binding_id are required"]
     std, req = std or {}, req or {}
-    bad = []
-    for k in _BIND:
-        if not isinstance(e.get(k), str) or not e.get(k).strip():
-            bad.append(f"{k} is required to bind evidence to a requirement")
-    if bad:
-        return bad
-    if e["standard_id"] != std.get("id") or e["standard_version"] != std.get("version") or e["requirement_id"] != req.get("id"):
-        return ["evidence is bound to a different standard, version or requirement than the one being assessed"]
+    for k in ("scope", "expected_outcome"):
+        if not isinstance(req.get(k), str) or not req[k].strip():
+            return [f"the requirement must state its {k}"]
+    if not isinstance(assessment_id, str) or not assessment_id.strip():
+        return ["the assessment must have an assessment_id"]
     if not store or not run_id:
         return ["no trusted evidence store and run id given, so this reference cannot be verified"]
+    expect = {"standard_id": std.get("id"), "standard_version": std.get("version"), "requirement_id": req.get("id"), "scope": req["scope"],
+              "expected_outcome": req["expected_outcome"], "relation": "violates", "assessment_id": assessment_id, "finding_fingerprint": fid}
     try:
         from . import evidence as E
         v = E.verify_evidence(eid, store, repo, run_id, fid, strict=strict, key=key)
+        why = list(v.reasons)
+        why.extend(E.check_binding(store, bid, eid, run_id, key, expect))
     except Exception as ex:  # controlled failure on malformed records
         return [f"verification could not run ({type(ex).__name__})"]
-    return list(v.reasons)
+    return why

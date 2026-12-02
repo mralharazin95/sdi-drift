@@ -14,6 +14,8 @@ _SECSEV = {"CRITICAL": "9.5", "HIGH": "8.0", "MEDIUM": "5.5", "LOW": "3.0", "INF
 
 
 def to_sarif(doc: Dict) -> Dict:
+    from .findings import trusted_view
+    doc = trusted_view(doc)  # a findings document not verified in this process cannot export `confirmed`
     by_tool: Dict[str, List[dict]] = {}
     for f in doc.get("findings", []):
         by_tool.setdefault(f["tool"], []).append(f)
