@@ -17,7 +17,14 @@ from dataclasses import dataclass, field, asdict
 from typing import Dict, List, Optional
 
 SCHEMA = "sdi-findings/1"
-CATEGORIES = ("sast", "secrets", "dependencies")
+CATEGORIES = ("sast", "secrets", "dependencies", "manual")
+# Categories an automated scan is expected to cover; "manual" is covered by review (the ASVS report
+# shows it as needing human review), so its absence is not a scanner gap.
+SCAN_CATEGORIES = ("sast", "secrets", "dependencies")
+LIMITATION_GAPS = [
+    "Authorization, business-logic and design flaws (for example IDOR, missing access checks) are not detected by these scanners; they need human review or a dedicated audit.",
+    "Scanners report what their rules know. No finding means none that these rules report, not absence of vulnerabilities.",
+]
 VERDICTS = ("confirmed", "needs_validation", "rejected")
 SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
 TOOL_STATUS = ("ok", "failed", "not_installed", "skipped")
@@ -112,14 +119,20 @@ def corroborate(findings: List[NFinding]) -> List[NFinding]:
     pointing at the other tool, so counts per tool remain true."""
     for i, a in enumerate(findings):
         for b in findings[i + 1:]:
-            if a.tool == b.tool or a.category != b.category:
+            if a.tool == b.tool:
                 continue
             same = False
-            if a.category == "dependencies":
-                same = bool(set(a.evidence.get("advisories", [])) & set(b.evidence.get("advisories", []))) \
-                    and a.evidence.get("package") == b.evidence.get("package")
-            else:
+            if a.category == b.category:
+                if a.category == "dependencies":
+                    same = bool(set(a.evidence.get("advisories", [])) & set(b.evidence.get("advisories", []))) \
+                        and a.evidence.get("package") == b.evidence.get("package")
+                else:
+                    same = a.cwe == b.cwe and a.cwe != "_UNKNOWN_" and _near(a, b)
+            elif "manual" in (a.category, b.category) and "dependencies" not in (a.category, b.category):
+                # a manual audit and a scanner agreeing on CWE and place corroborate each other
                 same = a.cwe == b.cwe and a.cwe != "_UNKNOWN_" and _near(a, b)
+            if not same:
+                continue
             if same:
                 if b.tool not in a.corroborated_by:
                     a.corroborated_by.append(b.tool)
@@ -202,6 +215,72 @@ def validate(doc: dict) -> List[str]:
         if f.get("verdict") == "confirmed" and not (f.get("evidence") or {}).get("reproducing_test"):
             errs.append(f"{w}: confirmed needs evidence.reproducing_test")
     return errs
+
+
+def compute_metrics(findings: List[NFinding], tool_order: List[str]) -> dict:
+    """Shared metrics block for a findings document (scan output or a merge of documents)."""
+    live = [f for f in findings if f.verdict != "rejected"]
+    metrics = {"total": len(live), "rejected": len(findings) - len(live), "by_category": {}, "by_tool": {}, "owasp_top10_2021": {}, "cwe_top25_2025_hits": 0}
+    for c in CATEGORIES:
+        sel = [f for f in live if f.category == c]
+        metrics["by_category"][c] = {"count": len(sel), **{s: sum(1 for f in sel if f.severity == s) for s in ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")}}
+    for f in live:
+        metrics["by_tool"][f.tool] = metrics["by_tool"].get(f.tool, 0) + 1
+        for cat in f.owasp_top10_2021:
+            metrics["owasp_top10_2021"][cat] = metrics["owasp_top10_2021"].get(cat, 0) + 1
+        metrics["cwe_top25_2025_hits"] += 1 if f.cwe_top25_2025 else 0
+    order_idx = {n: i for i, n in enumerate(tool_order)}
+    # unique issues: a finding two tools both report counts once (the earlier tool keeps it)
+    metrics["unique_issues"] = sum(1 for f in live if not any(order_idx.get(t, 99) < order_idx.get(f.tool, 99) for t in f.corroborated_by))
+    metrics["corroborated"] = sum(1 for f in live if f.corroborated_by)
+    return metrics
+
+
+def merge_docs(docs: List[dict]) -> dict:
+    """Merge findings documents (for example scanner output plus a manual-audit document) into one
+    valid document: tools and findings concatenated (identical tool runs deduplicated), duplicates
+    between tools re-corroborated, metrics and coverage gaps recomputed. Nothing is dropped."""
+    from . import __version__
+    import datetime
+    if len(docs) < 2:
+        raise ValueError("merge needs at least two documents")
+    for d in docs:
+        errs = validate(d)
+        if errs:
+            raise ValueError("invalid input document: " + "; ".join(errs[:3]))
+    findings = [NFinding(**f) for d in docs for f in d["findings"]]
+    corroborate(findings)
+    tools: List[dict] = []
+    seen = set()
+    for d in docs:
+        for t in d["tools"]:
+            key = (t.get("tool"), t.get("category"), t.get("version"), t.get("command"))
+            if key not in seen:
+                seen.add(key)
+                tools.append(t)
+    gaps: List[dict] = []
+    for t in tools:
+        if t["status"] != "ok":
+            gaps.append({"kind": "tool_" + t["status"], "tool": t["tool"], "category": t["category"], "reason": t.get("note", "")})
+    for c in SCAN_CATEGORIES:
+        if not any(t["category"] == c and t["status"] == "ok" for t in tools):
+            gaps.append({"kind": "category_not_covered", "category": c, "reason": f"no {c} scanner ran successfully"})
+    if not any(t["category"] == "manual" and t["status"] == "ok" for t in tools):
+        gaps += [{"kind": "limitation", "reason": g} for g in LIMITATION_GAPS]
+    order = [t["tool"] for t in tools]
+    doc = {
+        "schema": SCHEMA,
+        "run": {"sdi_drift": __version__, "merged": True, "inputs": [d.get("run", {}).get("target", "?") for d in docs],
+                "started_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")},
+        "tools": tools,
+        "findings": [f.to_dict() for f in findings],
+        "coverage_gaps": gaps,
+        "metrics": compute_metrics(findings, order),
+    }
+    errs = validate(doc)
+    if errs:
+        raise RuntimeError("internal error: merge produced an invalid document: " + "; ".join(errs[:3]))
+    return doc
 
 
 def to_snapshot(doc: dict, snapshot_id: str):

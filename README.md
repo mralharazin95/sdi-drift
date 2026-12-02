@@ -102,6 +102,18 @@ sdi-drift scan . --out sdi-drift-out --require semgrep,gitleaks --fail-on high
 - **ASVS coverage status.** `asvs-coverage.json` lists every ASVS 4.0.3 requirement as `automated`, `partial` or `manual`. `partial` means a scanner that ran has a rule for a related weakness. It does not mean the requirement is met. Nothing is called "pass".
 - **What this cannot see:** authorization and business-logic flaws, and anything the scanners' rules do not know.
 
+## Manual audit skill (`skills/sdi-drift-audit`)
+
+Scanners match patterns; they do not see missing authorization checks, IDOR or business-logic abuse. `skills/sdi-drift-audit/SKILL.md` is an original, agent-readable audit skill that covers them in three phases: **recon** (map entry points, authz checks, data flows), **coverage-led hunting** (walk the ASVS requirements the scanners left at `manual` and read the real code paths), and **adversarial validation** (a fresh verifier pass tries to disprove every candidate). It emits a normalized findings document (`sdi-findings/1`) via `scripts/emit_findings.py` that enforces honest verdicts: `confirmed` only with a reproducing test that ran in a container, `rejected` only with a reason, and everything else `needs_validation` - without a sandbox nothing is promoted and nothing is dropped.
+
+```bash
+python3 skills/sdi-drift-audit/scripts/emit_findings.py candidates.json audit-findings.json
+sdi-drift validate audit-findings.json
+sdi-drift merge sdi-drift-out/findings.json audit-findings.json --out merged-out
+```
+
+The merged document feeds drift (`sdi-drift run`), the ASVS coverage status and the fix loop below; where the audit and a scanner report the same CWE at the same place, the findings are marked as corroborating each other. The skill's text is original work for this repo (the idea of an agent-driven audit skill is not new; Cloudflare's MIT-licensed security-audit-skill popularized it).
+
 ## Measured detection quality
 
 Results on the OWASP Benchmark for Python (1,230 tests) are in `benchmarks/BENCHMARKPYTHON.md`, as measured, with tool versions and benchmark commit. Reproduce with `scripts/run_benchmark.sh`. On that synthetic benchmark, Semgrep (security-audit + owasp-top-ten rule packs) scored +0.059 and Bandit +0.191 (TPR minus FPR, exact CWE match), so each finds a minority of the seeded vulnerabilities. This is why `scan` reports coverage gaps and why nothing here says code is secure.
@@ -232,6 +244,18 @@ sdi-drift git --range main~5..HEAD \
 ```
 
 الأوزان الافتراضية معايرة لقطاع التقنية المالية، وهي مأخوذة من التطبيق المرجعي للمؤشر. هي معاملات قابلة للضبط وليست حقيقة مطلقة. مرر `--weights my.json` لاستخدام أوزانك، وانشر أوزانك بجانب نتائجك.
+
+### مهارة التدقيق اليدوي (`skills/sdi-drift-audit`)
+
+الفواحص تطابق الأنماط، ولا ترى غياب فحوص الصلاحيات ولا إساءة استخدام منطق العمل (مثل IDOR). مهارة `skills/sdi-drift-audit/SKILL.md` مهارة تدقيق أصلية مقروءة بالوكيل تغطيها على ثلاث مراحل: **الاستطلاع** (خريطة نقاط الدخول وفحوص الصلاحيات وتدفقات البيانات)، ثم **الصيد الموجه بالتغطية** (السير على متطلبات ASVS التي بقيت بلا تغطية آلية وقراءة مسارات الكود الفعلية)، ثم **التحقق الخصم** (جولة تحقق جديدة تحاول دحض كل اكتشاف مرشح). وتُنتج وثيقة اكتشافات موحدة (`sdi-findings/1`) عبر `scripts/emit_findings.py` تفرض أحكاما صادقة: «مؤكد» فقط باختبار يعيد الإنتاج داخل حاوية، و«مرفوض» فقط بسبب مسجل، وكل ما عداه «يحتاج تحققا» — فبدون بيئة معزولة لا يُرقّى شيء ولا يُحذف شيء.
+
+```bash
+python3 skills/sdi-drift-audit/scripts/emit_findings.py candidates.json audit-findings.json
+sdi-drift validate audit-findings.json
+sdi-drift merge sdi-drift-out/findings.json audit-findings.json --out merged-out
+```
+
+الوثيقة المدموجة تغذي تتبع الانحراف (`sdi-drift run`) وحالة تغطية ASVS وحلقة الإصلاح أدناه؛ وحين يتفق التدقيق اليدوي مع فاحص على الثغرة نفسها في الموضع نفسه يُوسم الاكتشافان بأنهما يعزز أحدهما الآخر. نص المهارة عمل أصلي لهذا المستودع (فكرة مهارة تدقيق يقودها وكيل ليست جديدة؛ فقد روّج لها عمل Cloudflare المفتوح برخصة MIT).
 
 ### ما بعد اكتشاف الثغرات: الإصلاح بـ `sdi-drift fix`
 

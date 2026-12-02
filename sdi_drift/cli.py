@@ -165,6 +165,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     ev.add_argument("--markdown")
     v = sub.add_parser("validate", help="check a findings.json against the sdi-findings/1 schema")
     v.add_argument("file")
+    mg = sub.add_parser("merge", help="merge findings documents (for example scanner output plus a manual-audit document) into one; recomputes corroboration, metrics, coverage gaps and the ASVS coverage status")
+    mg.add_argument("files", nargs="+", help="findings.json files (at least two)")
+    mg.add_argument("--out", default="sdi-drift-out", help="directory for merged findings.json, REPORT.md and asvs-coverage.json")
     r = sub.add_parser("run", help="compare SARIF files (or findings.json from `scan`) given in iteration order")
     r.add_argument("sarif", nargs="+", help="SARIF files, oldest first (at least two)")
     r.add_argument("--root", help="scan root to strip from absolute result paths (when scanners emit absolute URIs)")
@@ -233,6 +236,21 @@ def main(argv: Optional[List[str]] = None) -> int:
             print("invalid:", e)
         print("valid" if not errs else f"{len(errs)} problem(s)")
         return 0 if not errs else 1
+
+    if a.mode == "merge":
+        from .findings import merge_docs
+        from .scan import write_outputs
+        try:
+            docs = [json.load(open(p, encoding="utf-8")) for p in a.files]
+            merged = merge_docs(docs)
+            paths = write_outputs(merged, a.out)
+        except (ValueError, OSError, RuntimeError, json.JSONDecodeError) as e:
+            print(f"sdi-drift: error: {e}", file=sys.stderr)
+            return 2
+        m = merged["metrics"]
+        print("findings: " + ", ".join(f"{c}={v['count']}" for c, v in m["by_category"].items()) + f"; corroborated={m['corroborated']}")
+        print("report: " + paths["report"] + "\nfindings: " + paths["findings"] + "\nasvs: " + paths["asvs"])
+        return 0
 
     if a.mode == "scan":
         from .scan import scan as run_scan, write_outputs

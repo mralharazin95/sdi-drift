@@ -11,13 +11,10 @@ from typing import Dict, List, Optional
 from . import __version__
 from .adapters import REGISTRY, DEFAULT_TOOLS
 from .asvs import coverage, render_markdown as asvs_md
-from .findings import SCHEMA, CATEGORIES, apply_triage, corroborate, load_triage, tree_hash, validate
+from .findings import SCHEMA, CATEGORIES, LIMITATION_GAPS, SCAN_CATEGORIES, apply_triage, corroborate, load_triage, tree_hash, validate
 from .standards import owasp_name
 
-STATIC_GAPS = [
-    "Authorization, business-logic and design flaws (for example IDOR, missing access checks) are not detected by these scanners; they need human review or a dedicated audit.",
-    "Scanners report what their rules know. No finding means none that these rules report, not absence of vulnerabilities.",
-]
+STATIC_GAPS = LIMITATION_GAPS
 
 
 def _git_head(src: str) -> str:
@@ -51,7 +48,7 @@ def scan(src: str, tools: Optional[List[str]] = None, opts: Optional[dict] = Non
     for r in runs:
         if r.status != "ok":
             gaps.append({"kind": "tool_" + r.status, "tool": r.tool, "category": r.category, "reason": r.note})
-    for c in CATEGORIES:
+    for c in SCAN_CATEGORIES:
         if not any(r.category == c and r.status == "ok" for r in runs):
             gaps.append({"kind": "category_not_covered", "category": c, "reason": f"no {c} scanner ran successfully"})
     gaps += [{"kind": "limitation", "reason": g} for g in STATIC_GAPS]
@@ -90,7 +87,7 @@ def scan(src: str, tools: Optional[List[str]] = None, opts: Optional[dict] = Non
 def render_report(doc: dict, asvs: Optional[dict] = None) -> str:
     m = doc["metrics"]
     out = ["# sdi-drift scan report", "",
-           f"Target: `{doc['run']['target']}`  source ref: `{doc['run']['source_ref'] or 'not a git repo'}`  input hash: `{doc['run']['input_hash']}`", "",
+           f"Target: `{doc['run'].get('target', 'merged')}`  source ref: `{doc['run'].get('source_ref') or 'not a git repo'}`  input hash: `{doc['run'].get('input_hash', 'n/a')}`", "",
            "## What ran", "", "| Tool | Category | Status | Version | Findings | Note |", "|---|---|---|---|---|---|"]
     for t in doc["tools"]:
         out.append(f"| {t['tool']} | {t['category']} | {t['status']} | {t['version']} | {t['finding_count']} | {t['note'][:80]} |")

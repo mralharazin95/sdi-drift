@@ -1,0 +1,36 @@
+{
+  "audit": {
+    "target": "examples/vulnerable_app",
+    "source_ref": "",
+    "started_at": "2026-12-02T05:00:00+00:00",
+    "validation_environment": "none",
+    "hunted_cwes": [862, 639, 840]
+  },
+  "candidates": [
+    {
+      "file": "examples/vulnerable_app/app.py",
+      "line": 10,
+      "cwe": "CWE-89",
+      "severity": "HIGH",
+      "rule_id": "sqli-string-concat",
+      "title": "SQL query built by string concatenation",
+      "message": "User-controlled name reaches cursor.execute through concatenation.",
+      "evidence": {
+        "code_excerpt": "cur.execute('SELECT * FROM users WHERE name = ' + name)",
+        "reasoning": "name comes from the request without parameterization"
+      },
+      "verifier": {"verdict": "needs_validation", "notes": "no container here; code reading supports it", "reject_reason": ""}
+    },
+    {
+      "file": "examples/vulnerable_app/app.py",
+      "line": 20,
+      "cwe": "CWE-862",
+      "severity": "MEDIUM",
+      "rule_id": "missing-authz-check",
+      "title": "Export endpoint without ownership check",
+      "message": "Any authenticated user can export any record by id.",
+      "evidence": {"code_excerpt": "...", "reasoning": "no comparison of record owner with session user"},
+      "verifier": {"verdict": "rejected", "notes": "route is wrapped by require_owner middleware", "reject_reason": "require_owner middleware enforces ownership (app.py:6)"}
+    }
+  ]
+}
