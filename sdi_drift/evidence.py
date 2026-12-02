@@ -246,8 +246,6 @@ def run_reproduction(req: Request, repo: str, store: str, run_id: str, sandbox: 
         rec["snapshot_excluded"] = snapshot_tree(repo, dst, readable_by_others=(os.getuid() == 0 if hasattr(os, "getuid") else False))
         name = "sdi-ev-" + secrets.token_hex(6)
         cmd = _docker_argv(sb, dst, argv_tail, name)
-        di = subprocess.run([sb.binary, "image", "inspect", "--format", "{{.Id}}", sb.image], capture_output=True, text=True, timeout=30)
-        rec["container_image_digest"] = di.stdout.strip() if di.returncode == 0 else ""
         rec["sandbox"] = {"kind": "docker", "network": "none", "cap_drop": "ALL", "no_new_privileges": True, "read_only_root": True,
                           "source_mount": "ro", "env": "allowlist:HOME only", "argv": [c for c in cmd[: cmd.index("-v")]]}
         rec["started_at"] = _now()
@@ -260,6 +258,8 @@ def run_reproduction(req: Request, repo: str, store: str, run_id: str, sandbox: 
             subprocess.run([sb.binary, "kill", name], capture_output=True, timeout=30)
             out, err = (e.stdout or b"")[:MAX_OUTPUT], (e.stderr or b"")[:MAX_OUTPUT]
         rec["completed_at"] = _now()
+        di = subprocess.run([sb.binary, "image", "inspect", "--format", "{{.Id}}", sb.image], capture_output=True, text=True, timeout=30)
+        rec["container_image_digest"] = di.stdout.strip() if di.returncode == 0 else ""
         rec["runner_kind"] = "docker"
         rec["network_isolated"] = rec["filesystem_isolated"] = True
         rec["execution_status"] = "timed_out" if rec["timed_out"] else "completed"
