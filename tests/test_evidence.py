@@ -385,11 +385,11 @@ class ConsumptionBoundary(Fx):
         from sdi_drift import findings as F
         from sdi_drift.scan import write_outputs
         d = self.doc("ev-forged")
-        self.assertNotIsInstance(json.loads(json.dumps(d)), F.VerifiedDoc)
+        self.assertNotIsInstance(json.loads(json.dumps(d if isinstance(d, dict) else d.to_dict())), F.VerifiedDoc)
         self.assertEqual(F.trusted_view(d)["findings"][0]["verdict"], "needs_validation")
         m = F.merge_docs([d, self.doc("ev-forged-2", fid="second-id")], {"store": self.store, "repo": self.repo, "run_id": RUN})
         self.assertTrue(all(f["verdict"] != "confirmed" for f in m["findings"]))  # merge of forged inputs is downgraded
-        forged = json.loads(json.dumps(m)); forged["findings"][0]["verdict"] = "confirmed"  # a plain dict from disk, forged after the fact
+        forged = m.to_dict(); forged["findings"][0]["verdict"] = "confirmed"  # a plain dict from disk, forged after the fact
         self.assertNotIsInstance(forged, F.VerifiedDoc)
         paths = write_outputs(forged, os.path.join(self.base, "o"))
         self.assertNotIn('"verdict": "confirmed"', open(paths["findings"]).read())
@@ -533,3 +533,77 @@ class PersistentReplay(Fx):
         self.assertTrue(a.ok)
         b = E._register_use(os.path.realpath(self.store), r["evidence_id"], "other")
         self.assertTrue(b)
+
+
+class VerifiedDocTrust(Fx):
+    """R-05 follow-up: VerifiedDoc is immutable and integrity-protected. In-process trust model: protects against files, lookalike
+    objects, mutation and staleness; not against arbitrary code running inside the controller process."""
+    def verified(self):
+        from sdi_drift import findings as F
+        d = {"schema": F.SCHEMA, "run": {"target": "t"}, "tools": [], "coverage_gaps": [], "metrics": {},
+             "findings": [{"id": "a", "verdict": "needs_validation", "evidence": {}}]}
+        return F, F.merge_docs([d]) if False else F.VerifiedDoc._mint(d, F._MINT)
+
+    def test_direct_construction_refused(self):
+        from sdi_drift import findings as F
+        for args in (({"findings": []},), ()):
+            with self.assertRaises(TypeError):
+                F.VerifiedDoc(*args)
+        with self.assertRaises(TypeError):
+            F.VerifiedDoc._mint({}, object())
+
+    def test_subclass_and_lookalike_not_trusted(self):
+        F, v = self.verified()
+        forged = {"findings": [{"id": "x", "verdict": "confirmed", "evidence": {"evidence_status": "verified"}}]}
+        class Fake(F.VerifiedDoc):
+            def __init__(self): pass
+        f = Fake.__new__(Fake)
+        object.__setattr__(f, "_blob", json.dumps(forged)); object.__setattr__(f, "_tag", "0" * 64); object.__setattr__(f, "_at", 0.0)
+        self.assertEqual(F.trusted_view(f)["findings"][0]["verdict"], "needs_validation")
+        self.assertEqual(F.trusted_view(forged)["findings"][0]["verdict"], "needs_validation")
+
+    def test_mutation_after_verification_rejected(self):
+        F, v = self.verified()
+        with self.assertRaises(AttributeError):
+            v._blob = "{}"
+        with self.assertRaises(TypeError):
+            v["findings"] = []
+        d = v.to_dict(); d["findings"][0]["verdict"] = "confirmed"      # a copy: the verified content is unchanged
+        self.assertEqual(v["findings"][0]["verdict"], "needs_validation")
+        self.assertEqual(F.trusted_view(v)["findings"][0]["verdict"], "needs_validation")
+
+    def test_tampered_blob_detected(self):
+        F, v = self.verified()
+        forged = json.loads(v._blob); forged["findings"][0]["verdict"] = "confirmed"
+        object.__setattr__(v, "_blob", json.dumps(forged, sort_keys=True, separators=(",", ":")))
+        self.assertFalse(v._intact())
+        self.assertEqual(F.trusted_view(v)["findings"][0]["verdict"], "needs_validation")
+        with self.assertRaises(ValueError):
+            v.to_dict()
+
+    def test_stale_document_downgraded_when_max_age_exceeded(self):
+        F, v = self.verified()
+        d = {"schema": F.SCHEMA, "findings": [{"id": "a", "verdict": "confirmed", "evidence": {"evidence_status": "verified"}}]}
+        v2 = F.VerifiedDoc._mint(d, F._MINT)
+        self.assertEqual(F.trusted_view(v2)["findings"][0]["verdict"], "confirmed")
+        object.__setattr__(v2, "_at", v2._at - 1000)
+        self.assertEqual(F.trusted_view(v2, max_age=10)["findings"][0]["verdict"], "needs_validation")
+
+    def test_reverify_downgrades_when_store_no_longer_supports_it(self):
+        F, _ = self.verified()
+        d = {"schema": F.SCHEMA, "findings": [{"id": "a", "verdict": "confirmed", "evidence": {"evidence_status": "verified", "evidence_id": "ev-gone"}}]}
+        v = F.VerifiedDoc._mint(d, F._MINT)
+        nv, rep = v.reverify(self.store, self.repo, RUN)
+        self.assertEqual(nv["findings"][0]["verdict"], "needs_validation")
+
+    def test_public_apis_return_verified_and_consumers_take_plain_view(self):
+        from sdi_drift import findings as F
+        d = {"schema": F.SCHEMA, "run": {}, "tools": [{"tool": "manual", "category": "manual", "status": "ok", "version": "1", "finding_count": 1, "note": ""}],
+             "coverage_gaps": [], "metrics": {}, "findings": [{"id": FP, "tool": "manual", "category": "manual", "rule_id": "r", "cwe": "CWE-862", "severity": "HIGH",
+             "file": "a.py", "line": 1, "message": "m", "verdict": "confirmed", "evidence": {"evidence_status": "verified", "evidence_id": "ev-forged"}}]}
+        import copy
+        d2 = copy.deepcopy(d); d2["findings"][0]["id"] = "second"
+        m = F.merge_docs([d, d2])
+        self.assertIsInstance(m, F.VerifiedDoc)
+        self.assertNotIsInstance(F.trusted_view(m), F.VerifiedDoc)
+        json.dumps(F.trusted_view(m))
