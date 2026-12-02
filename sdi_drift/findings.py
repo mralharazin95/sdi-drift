@@ -8,11 +8,13 @@ recorded reason). Scanner output alone never produces `confirmed`.
 """
 from __future__ import annotations
 
+import collections.abc
 import fnmatch
 import hashlib
 import json
 import os
 import re
+import time
 from dataclasses import dataclass, field, asdict
 from typing import Dict, List, Optional
 
@@ -242,24 +244,90 @@ def compute_metrics(findings: List[NFinding], tool_order: List[str]) -> dict:
     return metrics
 
 
-class VerifiedDoc(dict):
-    """A findings document whose `confirmed` entries were re-verified in this process by `enforce_evidence` or produced by `merge_docs`.
-    JSON read from disk is a plain dict and can never be a VerifiedDoc, so a forged `confirmed` cannot claim this status."""
+_MINT = object()                      # capability: only code in this module can mint a VerifiedDoc
+_PROC_SECRET = os.urandom(32)         # per-process; never written anywhere, so a MAC cannot be forged from a JSON file
 
 
-def trusted_view(doc: dict) -> dict:
-    """Output/decision boundary for any consumer that re-emits findings: a document that was not verified in this process has every
-    `confirmed` entry shown as needs_validation. Does not mutate the input."""
-    if isinstance(doc, VerifiedDoc):
-        return doc
+def _mac(blob: str) -> str:
+    import hmac, hashlib
+    return hmac.new(_PROC_SECRET, blob.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+class VerifiedDoc(collections.abc.Mapping):
+    """A findings document that `enforce_evidence` or `merge_docs` verified in this process.
+    Immutable and integrity-protected: the content is held as one canonical JSON string with a per-process HMAC; every read parses a fresh
+    copy, so nested findings cannot be edited in place; `trusted_view` recomputes the MAC on every use (mutation, a swapped string, a
+    hand-built subclass instance or a stale copy all fail it). Direct construction raises. Trust model: this protects against data that
+    arrives from files, other modules, callers that mutate or build lookalike objects. It does NOT protect against arbitrary Python
+    running inside this process (which can read `_PROC_SECRET` or call `_mint`); the controller process must be trusted."""
+    __slots__ = ("_blob", "_tag", "_at")
+
+    def __init__(self, *a, **k):
+        raise TypeError("VerifiedDoc cannot be constructed directly; it is returned by enforce_evidence or merge_docs")
+
+    @classmethod
+    def _mint(cls, doc: dict, token) -> "VerifiedDoc":
+        if token is not _MINT:
+            raise TypeError("VerifiedDoc cannot be constructed directly")
+        o = object.__new__(cls)
+        blob = json.dumps(doc, sort_keys=True, separators=(",", ":"))
+        object.__setattr__(o, "_blob", blob); object.__setattr__(o, "_tag", _mac(blob)); object.__setattr__(o, "_at", time.monotonic())
+        return o
+
+    def __setattr__(self, k, v):
+        raise AttributeError("VerifiedDoc is immutable")
+
+    __delattr__ = __setattr__
+
+    def _intact(self) -> bool:
+        import hmac
+        try:
+            b, t = object.__getattribute__(self, "_blob"), object.__getattribute__(self, "_tag")
+        except AttributeError:
+            return False
+        return isinstance(b, str) and isinstance(t, str) and hmac.compare_digest(_mac(b), t)
+
+    def to_dict(self) -> dict:
+        if not self._intact():
+            raise ValueError("verified document integrity check failed")
+        return json.loads(self._blob)
+
+    def __getitem__(self, k):
+        return self.to_dict()[k]
+
+    def __iter__(self):
+        return iter(self.to_dict())
+
+    def __len__(self):
+        return len(self.to_dict())
+
+    def age(self) -> float:
+        return time.monotonic() - self._at
+
+    def reverify(self, store=None, repo=".", run_id=None, strict=False, key=None, **kw):
+        """Stale verification state: verification attests the evidence store at one moment. Call this at any boundary after time passed,
+        or after the store may have changed; it re-runs `enforce_evidence` on the content and returns a new VerifiedDoc and report."""
+        return enforce_evidence(self.to_dict(), store, repo, run_id, strict, key, **kw)
+
+
+def trusted_view(doc, max_age=None) -> dict:
+    """Output/decision boundary for any consumer that re-emits findings. Always returns a fresh plain dict. A document that is not a
+    VerifiedDoc, fails its integrity check, or is older than `max_age` seconds has every `confirmed` entry shown as needs_validation."""
     import copy
-    out = copy.deepcopy(doc)
-    for f in out.get("findings", []) if isinstance(out, dict) else []:
+    if isinstance(doc, VerifiedDoc) and type(doc) is VerifiedDoc and doc._intact() and (max_age is None or doc.age() <= max_age):
+        return doc.to_dict()
+    if isinstance(doc, VerifiedDoc):
+        try:
+            doc = object.__getattribute__(doc, "_blob") and json.loads(object.__getattribute__(doc, "_blob"))
+        except Exception:
+            doc = {}
+    out = copy.deepcopy(dict(doc)) if isinstance(doc, collections.abc.Mapping) else {}
+    for f in out.get("findings", []) if isinstance(out.get("findings", []), list) else []:
         if isinstance(f, dict) and f.get("verdict") == "confirmed":
             f["verdict"] = "needs_validation"
             ev = f.setdefault("evidence", {}) if isinstance(f.get("evidence", {}), dict) else {}
             ev["evidence_status"] = "unverified"
-            ev["validation_note"] = "claimed confirmed in an unverified document; not re-verified at this boundary"
+            ev["validation_note"] = "claimed confirmed in an unverified, stale or altered document; not re-verified at this boundary"
     return out
 
 
@@ -294,7 +362,7 @@ def enforce_evidence(doc: dict, store=None, repo: str = ".", run_id=None, strict
             report["downgraded"].append({"id": f.get("id"), "reasons": reasons})
         else:
             report["verified"] += 1
-    return VerifiedDoc(out), report
+    return VerifiedDoc._mint(out, _MINT), report
 
 
 def merge_docs(docs: List[dict], evidence: Optional[dict] = None) -> dict:
@@ -344,7 +412,7 @@ def merge_docs(docs: List[dict], evidence: Optional[dict] = None) -> dict:
     errs = validate(doc)
     if errs:
         raise RuntimeError("internal error: merge produced an invalid document: " + "; ".join(errs[:3]))
-    return VerifiedDoc(doc)  # every input was passed through enforce_evidence above
+    return VerifiedDoc._mint(doc, _MINT)  # every input was passed through enforce_evidence above
 
 
 def to_snapshot(doc: dict, snapshot_id: str):
