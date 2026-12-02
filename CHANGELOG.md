@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased (Stage 2, execution profiles)
+- `sdi_drift/execprofile.py`: profiles source-only / sandboxed / strict, docker command lint, live sandbox probe, env sanitizing, safe artifact export. Evidence runner uses them; verifier re-checks. See `docs/adr/0002-execution-profiles.md`.
+
 ## Unreleased (Stage 1, evidence integrity; not released)
 - SECURITY: `confirmed` can no longer come from self-reported `reproducing_test` / `reproduced_in`. New `sdi_drift/evidence.py`, `sdi-drift evidence-run` (Docker runner, fails closed) and `sdi-drift verify-evidence`; `emit_findings.py --evidence-dir --run-id [--repo] [--key-file] [--strict]`. Legacy claims are labelled `legacy_unverified`. See `docs/adr/0001-trusted-evidence.md`.
 - BREAKING (intentional): `findings.validate` rejects `confirmed` without a verified evidence record. The old test that asserted the insecure behavior was replaced.

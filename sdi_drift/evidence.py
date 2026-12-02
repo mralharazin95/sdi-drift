@@ -33,6 +33,7 @@ from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
 from .sandbox import Sandbox, resolve
+from . import execprofile as X
 
 SCHEMA = "sdi-evidence/1"
 OUTCOME_PREFIX = "SDI-EVIDENCE-OUTCOME "
@@ -49,7 +50,7 @@ REQUIRED_FIELDS = (
     "test_file", "test_file_hash", "fixture_hashes", "command", "execution_policy", "container_image", "container_image_digest",
     "sandbox", "started_at", "completed_at", "exit_status", "timed_out", "expected_outcome", "observed_outcome",
     "stdout_hash", "stderr_hash", "artifacts", "resource_limits", "network_isolated", "filesystem_isolated",
-    "execution_status", "verification_component", "runner_kind",
+    "execution_status", "verification_component", "runner_kind", "execution_profile", "sandbox_validation",
 )
 
 
@@ -150,12 +151,12 @@ def validate_request(req: Request, repo: str) -> List[str]:
 
 # ---------------------------------------------------------------- runner + collector
 
-def _docker_argv(sb: Sandbox, src: str, argv: List[str], name: str) -> List[str]:
+def _docker_argv(sb: Sandbox, src: str, argv: List[str], name: str, scratch: Optional[str] = None) -> List[str]:
     uid = os.getuid() if hasattr(os, "getuid") else 1000
     return [sb.binary, "run", "--rm", "--name", name, "--network", "none", "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges", "--pids-limit", "128", "--memory", "512m", "--cpus", "1",
             "--read-only", "--tmpfs", "/tmp:rw,size=64m", "-u", f"{uid or 65534}:{uid or 65534}", "-e", "HOME=/tmp",
-            "-v", f"{src}:/work:ro", "-w", "/work", sb.image] + argv
+            "-v", f"{src}:/work:ro"] + (["-v", f"{scratch}:/scratch:rw"] if scratch else []) + ["-w", "/work", sb.image] + argv
 
 
 def _store_check(store: str, repo: str) -> Optional[str]:
@@ -166,13 +167,14 @@ def _store_check(store: str, repo: str) -> Optional[str]:
 
 
 def run_reproduction(req: Request, repo: str, store: str, run_id: str, sandbox: Optional[Sandbox] = None,
-                     timeout: int = 120, key: Optional[bytes] = None) -> Dict:
+                     timeout: int = 120, key: Optional[bytes] = None, profile: str = "strict") -> Dict:
     """Run the proposed test in a read-only Docker sandbox and write an evidence record. Fails closed:
     when Docker is unusable nothing is executed and the record says so (execution_status != completed)."""
     repo = os.path.realpath(repo)
     why = validate_request(req, repo) or ([_store_check(store, repo)] if _store_check(store, repo) else [])
     if why:
         raise PermissionError("; ".join(why))
+    X.check_profile(profile)
     sb = sandbox or resolve("auto")
     os.makedirs(os.path.join(store, "artifacts"), mode=0o755, exist_ok=True)
     eid = "ev-" + uuid.uuid4().hex
@@ -187,7 +189,12 @@ def run_reproduction(req: Request, repo: str, store: str, run_id: str, sandbox: 
         "stdout_hash": "", "stderr_hash": "", "artifacts": [], "resource_limits": {"timeout_s": timeout, "memory": "512m", "pids": 128, "cpus": 1, "output_bytes": MAX_OUTPUT},
         "network_isolated": False, "filesystem_isolated": False, "execution_status": "not_run",
         "verification_component": "sdi-drift-evidence/1", "runner_kind": "none",
+        "execution_profile": profile, "sandbox_validation": {"lint": [], "probe_ok": False, "probe": {}},
     }
+    if profile == "source-only":
+        rec["execution_status"] = "runner_unavailable"
+        rec["note"] = "source-only profile: target code is never executed"
+        return _write(rec, store, key)
     if sb.effective != "docker":
         rec["execution_status"] = "runner_unavailable"
         rec["note"] = "no usable sandbox (" + (sb.reason or "unknown") + "); nothing was executed"
@@ -204,7 +211,23 @@ def run_reproduction(req: Request, repo: str, store: str, run_id: str, sandbox: 
                 except OSError:
                     pass
         name = "sdi-ev-" + secrets.token_hex(6)
-        cmd = _docker_argv(sb, dst, argv_tail, name)
+        scratch = os.path.join(snap, "scratch")
+        os.makedirs(scratch, mode=0o700)
+        cmd = _docker_argv(sb, dst, argv_tail, name, scratch)
+        prefix = cmd[: len(cmd) - len(argv_tail)]
+        lint = X.lint_docker_argv(cmd)
+        rec["sandbox_validation"]["lint"] = lint
+        if lint:
+            rec["execution_status"] = "runner_unavailable"
+            rec["note"] = "sandbox command line failed the execution-profile lint; nothing was executed"
+            return _write(rec, store, key)
+        if profile == "strict":
+            ok, why_p, res = X.probe_sandbox(prefix, [])
+            rec["sandbox_validation"].update({"probe_ok": ok, "probe": res, "probe_failures": why_p})
+            if not ok:
+                rec["execution_status"] = "runner_unavailable"
+                rec["note"] = "strict profile: sandbox probe failed (" + "; ".join(why_p)[:200] + "); nothing was executed"
+                return _write(rec, store, key)
         di = subprocess.run([sb.binary, "image", "inspect", "--format", "{{.Id}}", sb.image], capture_output=True, text=True, timeout=30)
         rec["container_image_digest"] = di.stdout.strip() if di.returncode == 0 else ""
         rec["sandbox"] = {"kind": "docker", "network": "none", "cap_drop": "ALL", "no_new_privileges": True, "read_only_root": True,
@@ -223,6 +246,11 @@ def run_reproduction(req: Request, repo: str, store: str, run_id: str, sandbox: 
         rec["network_isolated"] = rec["filesystem_isolated"] = True
         rec["execution_status"] = "timed_out" if rec["timed_out"] else "completed"
         rec["observed_outcome"] = _observed(out, req.fingerprint)
+        exported, refused = X.safe_export(scratch, os.path.join(store, "artifacts", eid + ".files"))
+        rec["sandbox_validation"]["export_refused"] = refused
+        for rel in exported:
+            fp = os.path.join(store, "artifacts", eid + ".files", rel)
+            rec["artifacts"].append({"path": f"artifacts/{eid}.files/{rel}", "sha256": sha256_file(fp), "bytes": os.path.getsize(fp)})
         for label, data in (("stdout", out), ("stderr", err)):
             rel = f"artifacts/{eid}.{label}"
             _write_file(os.path.join(store, rel), data)
@@ -329,6 +357,22 @@ def verify_evidence(evidence_id: str, store: str, repo: str, run_id: str, finger
             why.append("test file hash does not match the file in the repository")
     if rec["runner_kind"] != "docker" or not isinstance(rec["sandbox"], dict) or rec["sandbox"].get("kind") != "docker":
         why.append("the trusted sandbox runner did not execute this test")
+    prof = rec.get("execution_profile")
+    if prof not in ("sandboxed", "strict"):
+        why.append(f"execution profile {prof!r} does not allow confirmation")
+    if strict and prof != "strict":
+        why.append("strict policy requires the strict execution profile")
+    sv = rec.get("sandbox_validation") if isinstance(rec.get("sandbox_validation"), dict) else {}
+    if sv.get("lint"):
+        why.append("sandbox command line failed the lint: " + "; ".join(map(str, sv["lint"]))[:120])
+    if (strict or prof == "strict") and sv.get("probe_ok") is not True:
+        why.append("the sandbox probe did not confirm isolation")
+    if isinstance(rec.get("sandbox"), dict) and rec["sandbox"].get("argv"):
+        relint = X.lint_docker_argv(list(map(str, rec["sandbox"]["argv"])))
+        if relint:
+            why.append("recorded sandbox command fails the lint: " + "; ".join(relint)[:120])
+    elif rec["runner_kind"] == "docker":
+        why.append("recorded sandbox command is missing, so isolation cannot be re-checked")
     if rec["execution_status"] != "completed":
         why.append(f"execution did not complete (status: {rec['execution_status']})")
     if rec["timed_out"]:
