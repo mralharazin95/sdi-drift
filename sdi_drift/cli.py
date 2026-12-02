@@ -120,6 +120,14 @@ def _common(p: argparse.ArgumentParser) -> None:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    try:
+        return _main(argv)
+    except PermissionError as e:  # key file or trusted-store policy refusal: controlled exit, no traceback
+        print(f"sdi-drift: refused: {e}", file=sys.stderr)
+        return 3
+
+
+def _main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="sdi-drift", description=__doc__)
     ap.add_argument("--version", action="version", version=__version__)
     sub = ap.add_subparsers(dest="mode", required=True)
@@ -171,7 +179,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     er.add_argument("--fingerprint", required=True, help="finding id from emit_findings output")
     er.add_argument("--test", required=True, help="repo-relative path of the proposed reproduction test")
     er.add_argument("--runner", default="python", choices=["python", "pytest", "unittest"])
-    er.add_argument("--image", default="python:3.12-slim")
+    er.add_argument("--image", default="python:3.12-slim", help="strict profile: must be name@sha256:<digest> or sha256:<image id>, already present locally and listed in --approved-image-digest")
+    er.add_argument("--approved-image-digest", action="append", default=[], help="operator-approved image digest (repeatable); strict never executes an unlisted image and never pulls")
     er.add_argument("--timeout", type=int, default=120)
     er.add_argument("--key-file", help="HMAC key file to sign the record (or SDI_EVIDENCE_KEY_FILE)")
     ve = sub.add_parser("verify-evidence", help="re-verify one evidence record; exit 0 only if every confirmation gate passes")
@@ -184,6 +193,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     ve.add_argument("--key-file")
     ve.add_argument("--register-use", action="store_true", help="bind the record to this finding in a persistent registry so it cannot be reused for another finding, even from another process")
     ve.add_argument("--require-review", action="store_true", help="also require a signed approval of the exact test by an independent reviewer")
+    bd = sub.add_parser("bind-evidence", help="trusted command: sign a binding of one verified evidence record to a standard requirement, scope and assessment (relation 'violates' only; the evidence record is not modified)")
+    bd.add_argument("--store", required=True); bd.add_argument("--run-id", required=True); bd.add_argument("--evidence-id", required=True); bd.add_argument("--key-file", required=True)
+    for _n in ("standard-id", "standard-version", "requirement-id", "scope", "expected-outcome", "assessment-id"):
+        bd.add_argument("--" + _n, required=True)
+    bd.add_argument("--relation", default="violates")
+    sr = sub.add_parser("sign-run-metadata", help="trusted command: authenticate an orchestrator run-metadata.json with the evidence key")
+    sr.add_argument("file"); sr.add_argument("--key-file", required=True)
     at = sub.add_parser("approve-test", help="trusted command: sign a review approval for one reproduction test (reviewer must differ from the discoverer)")
     at.add_argument("--store", required=True); at.add_argument("--repo", default="."); at.add_argument("--run-id", required=True)
     at.add_argument("--run-metadata", default="", help="run-metadata.json: bind the reviewer to a real validator invocation in the orchestrator log")
@@ -221,6 +237,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     ar.add_argument("--agent-model", default="", help="label recorded in the run metadata")
     ar.add_argument("--validator-model", default="")
     ar.add_argument("--timeout", type=int, default=900)
+    ar.add_argument("--agent-image", help="run each agent in an OS-isolated container (read-only source mount, pinned image). Without it the agent runs on the HOST, which is not isolation")
+    ar.add_argument("--approved-image-digest", action="append", default=[], help="operator-approved agent image digest (repeatable); the image is never pulled")
+    ar.add_argument("--agent-network", default="none", help="docker network for the agent: 'none' or an INTERNAL network that only reaches your egress proxy")
+    ar.add_argument("--protect", action="append", default=[], help="host path the agent must never see (evidence store, key file); repeatable")
+    ar.add_argument("--key-file", help="evidence key: signs run-metadata.json so approvals can bind to its invocation records")
     v = sub.add_parser("validate", help="check a findings.json against the sdi-findings/1 schema")
     v.add_argument("file")
     for _p in (v, ):
@@ -299,9 +320,17 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if a.mode == "audit-run":
         from . import orchestrate as O
-        hunter = O.CommandAdapter(shlex.split(a.agent_cmd), a.agent_env, model=a.agent_model, name="agent-cmd")
-        validator = O.CommandAdapter(shlex.split(a.validator_agent_cmd), a.agent_env, model=a.validator_model, name="validator-cmd") if a.validator_agent_cmd else None
-        res = O.run_audit(a.repo, a.out, hunter, validator, profile=a.profile, max_invocations=a.max_invocations, timeout=a.timeout)
+        from . import evidence as _E
+        if a.agent_image:
+            from .agentiso import ContainerAgentAdapter as _CA
+            mk = lambda cmd, model, name: _CA(a.agent_image, shlex.split(cmd), a.approved_image_digest, ("none", a.agent_network), a.agent_network, a.agent_env,
+                                              protected=a.protect + [a.out], model=model, name=name)
+        else:
+            print("sdi-drift: WARNING: the agent runs on the host with your user's access; this is not OS-enforced isolation (use --agent-image)", file=sys.stderr)
+            mk = lambda cmd, model, name: O.CommandAdapter(shlex.split(cmd), a.agent_env, model=model, name=name)
+        hunter = mk(a.agent_cmd, a.agent_model, "agent-cmd")
+        validator = mk(a.validator_agent_cmd, a.validator_model, "validator-cmd") if a.validator_agent_cmd else None
+        res = O.run_audit(a.repo, a.out, hunter, validator, profile=a.profile, max_invocations=a.max_invocations, timeout=a.timeout, key=_E.load_key(a.key_file))
         print(f"audit run {res.run_status}: {res.agents_launched} agent invocation(s), {len(res.candidates)} candidate(s), {len(res.dropped)} dropped by checks; report: {a.out}/REPORT.md")
         for r in res.incomplete_reasons:
             print("  incomplete: " + r)
@@ -386,7 +415,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         from .sandbox import resolve
         try:
             rec = E.run_reproduction(E.Request(a.runner, a.test, a.fingerprint), a.repo, a.store, a.run_id,
-                                     sandbox=resolve("auto", image=a.image), timeout=a.timeout, key=E.load_key(a.key_file))
+                                     sandbox=resolve("auto", image=a.image), timeout=a.timeout, key=E.load_key(a.key_file),
+                                     approved_digests=a.approved_image_digest)
         except (PermissionError, OSError, ValueError) as e:
             print(f"sdi-drift: error: {e}", file=sys.stderr)
             return 2
@@ -398,6 +428,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         v = E.verify_evidence(a.evidence_id, a.store, a.repo, a.run_id, a.fingerprint, strict=a.strict, key=E.load_key(a.key_file), require_review=a.require_review, register=a.register_use)
         print("VERIFIED" if v.ok else "REJECTED: " + "; ".join(v.reasons))
         return 0 if v.ok else 3
+    if a.mode == "sign-run-metadata":
+        from . import evidence as E
+        k = E.load_key(a.key_file)
+        if not k:
+            print("sdi-drift: refused: no usable key", file=sys.stderr); return 3
+        E.sign_run_metadata(a.file, k); print("signed"); return 0
+    if a.mode == "bind-evidence":
+        from . import evidence as E
+        try:
+            b = E.create_binding(a.store, E.load_key(a.key_file), a.evidence_id, a.run_id, standard_id=a.standard_id, standard_version=a.standard_version,
+                                 requirement_id=a.requirement_id, scope=a.scope, expected_outcome=a.expected_outcome, relation=a.relation, assessment_id=a.assessment_id)
+        except (OSError, ValueError) as e:
+            print(f"sdi-drift: refused: {e}", file=sys.stderr); return 3
+        print(b["binding_id"]); return 0
     if a.mode == "approve-test":
         from . import evidence as E
         try:
