@@ -167,3 +167,17 @@ class ReviewBinding(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ImageBakedEnv(EffectiveAgent):
+    """SYNTHETIC: a credential-like variable that the image itself defines is not an injected credential; an injected one still fails."""
+    def g(self, env, image_env):
+        import copy
+        d = copy.deepcopy(GOOD); d["Config"]["Env"] = list(d["Config"].get("Env") or []) + env
+        sub = X.effective_subset(d); sub["image_env"] = image_env
+        return AI.effective_agent_failures(sub, approved_networks=["none"], pinned_id=DIG, provider_env=["PROVIDER_API_KEY"], workspace="/w/src")
+
+    def test_baked_ok_injected_fails(self):
+        self.assertFalse(any("GPG_KEY" in m for m in self.g(["GPG_KEY=a"], ["GPG_KEY=a"])))
+        self.assertTrue(any("GPG_KEY" in m for m in self.g(["GPG_KEY=a"], [])))
+        self.assertTrue(any("API_TOKEN" in m for m in self.g(["API_TOKEN=z"], ["GPG_KEY=a"])))

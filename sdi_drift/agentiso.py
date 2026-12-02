@@ -152,7 +152,10 @@ def effective_agent_failures(sub: Dict, approved_networks: Sequence[str], pinned
         if m.get("type") != "tmpfs" and (m.get("destination") != "/work" or m.get("rw") is not False):
             bad.append(f"unexpected or writable mount at {m.get('destination')}")
     allowed = set(provider_env) | {"HOME", "PATH", "LANG", "LC_ALL"} | set(_PROXY_VARS)
+    baked = set(str(x) for x in (sub.get("image_env") or []))
     for e in sub.get("env", []):
+        if str(e) in baked:
+            continue
         n = str(e).split("=", 1)[0]
         if n not in allowed and any(h in n.upper() for h in X.SECRET_HINTS):
             bad.append(f"unapproved credential-like variable in the container: {n}")
@@ -209,6 +212,12 @@ class ContainerAgentAdapter:
         try:
             d = self._run([self.binary, "inspect", name])
             sub = X.effective_subset(json.loads(d.stdout)) if d.returncode == 0 else {}
+            if sub.get("image_id"):  # variables baked into the pinned image are the image's own defaults, not injected by this run
+                ie = self._run([self.binary, "image", "inspect", "--format", "{{json .Config.Env}}", sub["image_id"]])
+                try:
+                    sub["image_env"] = [str(x) for x in (json.loads(ie.stdout) or [])] if ie.returncode == 0 else []
+                except (ValueError, TypeError):
+                    sub["image_env"] = []
             internal: Optional[bool] = None
             if self.network != "none":
                 nd = self._run([self.binary, "network", "inspect", self.network])
