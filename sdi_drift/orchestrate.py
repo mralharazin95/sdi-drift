@@ -179,6 +179,80 @@ def extract_json(text: str) -> Optional[object]:
         return None
 
 
+_COV_STATUS = ("covered", "candidate", "blocked", "deferred")
+_ROLE_KEYS = {"hunter": {"candidates", "coverage"}, "validator": {"verdict", "reject_reason", "notes", "proposed_reproduction"},
+              "critic": {"gaps", "incorrect_claims"}, "final": {"verdict", "notes"}}
+
+
+def _is_str_list(x) -> bool:
+    return isinstance(x, list) and all(isinstance(i, str) for i in x)
+
+
+def check_role_output(kind: str, doc: object) -> List[str]:
+    """Strict, role-specific shape check on what an agent returned. Unknown keys, wrong types and out-of-set values are rejected; nothing is coerced."""
+    if kind not in _ROLE_KEYS:
+        return [f"unknown role {kind!r}"]
+    if not isinstance(doc, dict):
+        return ["output is not a JSON object"]
+    errs = [f"unexpected key {k!r}" for k in doc if k not in _ROLE_KEYS[kind]]
+    if kind == "hunter":
+        if not isinstance(doc.get("candidates", []), list) or not all(isinstance(c, dict) for c in doc.get("candidates", [])):
+            errs.append("candidates must be a list of objects")
+        cov = doc.get("coverage", [])
+        if not isinstance(cov, list):
+            errs.append("coverage must be a list")
+        else:
+            for i, x in enumerate(cov):
+                if not isinstance(x, dict):
+                    errs.append(f"coverage[{i}] is not an object"); continue
+                if not isinstance(x.get("unit_id"), str) or not x.get("unit_id"):
+                    errs.append(f"coverage[{i}].unit_id must be a non-empty string")
+                if x.get("status") not in _COV_STATUS:
+                    errs.append(f"coverage[{i}].status must be one of {_COV_STATUS}")
+                if not _is_str_list(x.get("reviewed_paths", [])) or not _is_str_list(x.get("evidence", [])):
+                    errs.append(f"coverage[{i}] reviewed_paths and evidence must be lists of strings")
+                for k in ("verification_method", "limitations"):
+                    if not isinstance(x.get(k, ""), str):
+                        errs.append(f"coverage[{i}].{k} must be a string")
+    elif kind == "validator":
+        if doc.get("verdict") not in ("supported", "needs_validation", "rejected"):
+            errs.append("verdict must be supported, needs_validation or rejected")
+        for k in ("reject_reason", "notes"):
+            if not isinstance(doc.get(k, ""), str):
+                errs.append(f"{k} must be a string")
+        if doc.get("verdict") == "rejected" and not str(doc.get("reject_reason", "")).strip():
+            errs.append("a rejection needs a reject_reason")
+    elif kind == "critic":
+        if not _is_str_list(doc.get("incorrect_claims", [])):
+            errs.append("incorrect_claims must be a list of strings")
+        g = doc.get("gaps", [])
+        if not isinstance(g, list) or not all(isinstance(x, dict) and isinstance(x.get("path"), str) and isinstance(x.get("reason"), str) for x in g):
+            errs.append("gaps must be a list of {path, reason} strings")
+    elif kind == "final":
+        if doc.get("verdict") not in ("accept", "revise", "reject"):
+            errs.append("verdict must be accept, revise or reject")
+        if not isinstance(doc.get("notes", ""), str):
+            errs.append("notes must be a string")
+    return errs
+
+
+MATERIAL = ("file", "line", "cwe", "severity", "kind", "title", "rule_id", "message", "affected_component", "root_cause", "lower_trust_principal",
+            "security_boundary", "affected_resource", "source_trace", "preconditions", "existing_mitigations", "demonstrated_impact", "validation_limitations")
+
+
+def candidate_digest(c: Dict) -> str:
+    return hashlib.sha256(json.dumps({k: c.get(k) for k in MATERIAL}, sort_keys=True, default=str).encode()).hexdigest()[:24]
+
+
+def candidate_id(c: Dict) -> str:
+    return "cand-" + hashlib.sha256(f"{c.get('file')}|{c.get('line')}|{c.get('cwe')}|{c.get('rule_id')}".encode()).hexdigest()[:12]
+
+
+def missing_required(c: Dict) -> List[str]:
+    """Mandatory candidate fields (audit.CANDIDATE_REQUIRED): present, non-empty strings."""
+    return [f"missing or empty {k}" for k in A.CANDIDATE_REQUIRED if not isinstance(c.get(k), str) or not c.get(k).strip()]
+
+
 def _in_repo(repo: str, rel: str) -> Optional[str]:
     if not isinstance(rel, str) or not rel or os.path.isabs(rel) or ".." in rel.replace("\\", "/").split("/") or "\0" in rel:
         return None
@@ -382,7 +456,14 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
         # hunting waves
         for p in pbs[: spec["hunter_waves"] * 6]:
             units = [u for u in ledger["units"] if u["subsystem"] == p["id"]]
+            mine: List[Dict] = []
             doc = _call(hunter, "hunter:" + p["id"], hunter_prompt(pb_full[p["id"]], arch, units), snap, timeout, budget, log)
+            if doc is not None:
+                bad = check_role_output("hunter", doc)
+                if bad:
+                    log[-1]["rejected"] = "schema: " + "; ".join(bad)[:300]
+                    res.incomplete_reasons.append(f"hunter:{p['id']} output rejected by the role schema")
+                    doc = None
             if doc is None:
                 if not budget.can_spend(1):
                     res.incomplete_reasons.append("budget_exhausted_before_all_playbooks_were_hunted")
@@ -391,13 +472,19 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
                     u["status"], u["limitations"] = "blocked", "hunter invocation failed or returned output outside the contract"
                 continue
             for c in (doc.get("candidates", []) if isinstance(doc, dict) else []):
-                why = check_candidate(c, repo)
+                why = check_candidate(c, repo) or missing_required(c)
                 if why:
                     res.dropped.append({"playbook": p["id"], "reasons": why})
                     continue
                 c["discovered_by"] = {"id": f"hunter:{p['id']}", "model": log[-1]["model"], "adapter": log[-1]["adapter"]}
                 c.setdefault("kind", "vulnerability")
+                c["id"] = candidate_id(c)
+                if any(x["id"] == c["id"] for x in cands):
+                    res.dropped.append({"playbook": p["id"], "reasons": ["duplicate of an earlier candidate (same file, line, CWE and rule)"]})
+                    continue
+                c["record_digest"] = candidate_digest(c)
                 cands.append(c)
+                mine.append(c)
             cov = {x.get("unit_id"): x for x in (doc.get("coverage", []) if isinstance(doc, dict) else []) if isinstance(x, dict)}
             for u in units:
                 x = cov.get(u["id"])
@@ -408,14 +495,24 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
                           "verification_method": str(x.get("verification_method", "")), "evidence": list(x.get("evidence", []))[:5],
                           "assigned_reviewer": "hunter:" + p["id"], "limitations": str(x.get("limitations", ""))})
                 if u["status"] == "candidate":
-                    u["candidate_ids"] = [f"{p['id']}#{i}" for i, _ in enumerate(cands)]
+                    u["candidate_ids"] = sorted(c["id"] for c in mine if c["file"] in u["reviewed_paths"])
+                    if not u["candidate_ids"]:   # fail closed: a candidate claim must point at a real, matching candidate
+                        u["status"], u["limitations"] = "deferred", "reported a candidate but none of this hunter's candidates is in the unit's reviewed paths"
         # independent validation (each candidate: a fresh invocation by a different reviewer id)
         final: List[Dict] = []
         for i, c in enumerate(cands):
             c["validator"] = {"id": f"validator:{i}", "model": validator.model, "adapter": validator.name}
             c["confirmed_by_agent"] = False
             doc = _call(validator, f"validator:{i}", validator_prompt({k: v for k, v in c.items() if k not in ("validator",)}), snap, timeout, budget, log, from_reserve=True)
+            if doc is not None:
+                bad = check_role_output("validator", doc)
+                if bad:
+                    log[-1]["rejected"] = "schema: " + "; ".join(bad)[:300]
+                    doc = None
             verdict = (doc or {}).get("verdict") if isinstance(doc, dict) else None
+            if doc is None:
+                res.incomplete_reasons.append(f"no usable validator verdict for {c['id']}")
+            c["validated_digest"] = c["record_digest"]
             c["verifier"] = {"verdict": "needs_validation", "reviewer_id": c["validator"]["id"], "notes": str((doc or {}).get("notes", ""))[:500] if isinstance(doc, dict) else "", "reject_reason": ""}
             if verdict == "rejected":
                 reason = str(doc.get("reject_reason", "")).strip()
@@ -431,17 +528,42 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
             final.append(c)
         # critic
         det = A.critic(ledger, arch)
-        cdoc = _call(critic, "critic", critic_prompt(ledger, arch, det), snap, timeout, budget, log, from_reserve=True)
-        wrong = set(str(x) for x in (cdoc or {}).get("incorrect_claims", [])) if isinstance(cdoc, dict) else set()
-        for u in ledger["units"]:
-            if u["id"] in wrong and u["status"] == "covered":
-                u["status"], u["limitations"] = "planned", "critic disputed this coverage claim"
+        wrong: set = set()
+        for rnd in range(spec["critic_calls"]):
+            cdoc = _call(critic, f"critic:{rnd}", critic_prompt(ledger, arch, det), snap, timeout, budget, log, from_reserve=True)
+            if cdoc is not None:
+                bad = check_role_output("critic", cdoc)
+                if bad:
+                    log[-1]["rejected"] = "schema: " + "; ".join(bad)[:300]
+                    cdoc = None
+            if cdoc is None:
+                res.incomplete_reasons.append(f"critic round {rnd} produced no usable output")
+                continue
+            wrong |= set(cdoc.get("incorrect_claims", []))
+            for u in ledger["units"]:
+                if u["id"] in wrong and u["status"] == "covered":
+                    u["status"], u["limitations"] = "planned", "critic disputed this coverage claim"
+            from . import coverage as _cov
+            fu = _cov.follow_up(ledger, arch)         # gaps become explicit planned units; the ledger stays incomplete until handled
+            ledger["units"] = fu["ledger"]["units"]
+            det = A.critic(ledger, arch)
         # final verification of records that survived
         for c in final:
             if c["verifier"]["verdict"] == "rejected":
                 continue
             fdoc = _call(validator, "final:" + c["validator"]["id"], final_prompt({k: c[k] for k in c if k not in ("independence_errors",)}), snap, timeout, budget, log, from_reserve=True)
+            if fdoc is not None:
+                bad = check_role_output("final", fdoc)
+                if bad:
+                    log[-1]["rejected"] = "schema: " + "; ".join(bad)[:300]
+                    fdoc = None
             c["final_verification"] = (fdoc or {}).get("verdict", "not_run") if isinstance(fdoc, dict) else "not_run"
+            if c["final_verification"] in ("not_run", "revise"):
+                res.incomplete_reasons.append(f"final verification of {c['id']} is {c['final_verification']}")
+            if candidate_digest(c) != c.get("validated_digest"):   # material change after validation: the earlier verdict no longer applies
+                c["verifier"].update({"verdict": "needs_validation", "notes": (c["verifier"].get("notes", "") + " (record changed after validation; revalidation required)").strip()})
+                c["validator_supported"] = False
+                res.incomplete_reasons.append(f"{c['id']} changed after validation and needs a fresh independent validator")
             if c["final_verification"] == "reject":
                 c["verifier"].update({"verdict": "rejected", "reject_reason": "final record verifier rejected: " + str((fdoc or {}).get("notes", ""))[:300]})
         res.candidates = final

@@ -20,7 +20,7 @@ def make_repo():
 
 
 GOOD = {"file": "app.py", "line": 5, "cwe": "CWE-639", "severity": "high", "rule_id": "idor", "title": "No ownership check", "message": "m",
-        "affected_component": "o()", "root_cause": "no owner compare", "source_trace": "route->db.get", "preconditions": "login", "existing_mitigations": "none", "demonstrated_impact": "read other orders", "validation_limitations": "not run"}
+        "affected_component": "o()", "lower_trust_principal": "any logged-in user", "security_boundary": "tenant isolation", "affected_resource": "orders", "root_cause": "no owner compare", "source_trace": "route->db.get", "preconditions": "login", "existing_mitigations": "none", "demonstrated_impact": "read other orders", "validation_limitations": "not run"}
 
 
 def responder(hunt=None, validate=None, critic=None, final=None, log=None, any_hunter=False):
@@ -33,7 +33,7 @@ def responder(hunt=None, validate=None, critic=None, final=None, log=None, any_h
             return wrap({"candidates": [], "coverage": []})
         if role.startswith("validator"):
             return wrap(validate or {"verdict": "supported", "notes": "n"})
-        if role == "critic":
+        if role.startswith("critic"):
             return wrap(critic or {"gaps": [], "incorrect_claims": []})
         if role.startswith("final"):
             return wrap(final or {"verdict": "accept", "notes": ""})
@@ -106,9 +106,42 @@ class Flow(Base):
 
     def test_bad_candidates_dropped_by_deterministic_checks(self):
         bad = [dict(GOOD, file="../../etc/passwd"), dict(GOOD, file="missing.py"), dict(GOOD, line=999), dict(GOOD, cwe="79"), dict(GOOD, severity="URGENT"),
-               dict(GOOD, kind="exploit"), {"title": "x"}, "string"]
+               dict(GOOD, kind="exploit"), {"title": "x"}]
         res = self.run_it(responder(hunt={"candidates": bad, "coverage": []}))
         self.assertEqual(res.candidates, []); self.assertEqual(len(res.dropped), len(bad))
+        res = self.run_it(responder(hunt={"candidates": bad + ["string"], "coverage": []}))   # P1.3: a non-object entry rejects the whole hunter output
+        self.assertEqual(res.candidates, []); self.assertEqual(res.run_status, "incomplete")
+        self.assertTrue(any("role schema" in r for r in res.incomplete_reasons))
+
+    def test_mandatory_candidate_fields_enforced(self):
+        for k in ("lower_trust_principal", "security_boundary", "affected_resource", "root_cause", "source_trace", "validation_limitations"):
+            res = self.run_it(responder(hunt={"candidates": [dict(GOOD, **{k: ""})], "coverage": []}))
+            self.assertEqual(res.candidates, [], k); self.assertTrue(res.dropped, k)
+
+    def test_role_schemas_reject_unknown_keys_and_wrong_types(self):
+        self.assertTrue(O.check_role_output("validator", {"verdict": "supported", "extra": 1}))
+        self.assertTrue(O.check_role_output("validator", {"verdict": "maybe"}))
+        self.assertTrue(O.check_role_output("validator", {"verdict": "rejected"}))
+        self.assertTrue(O.check_role_output("critic", {"gaps": [{"path": 1, "reason": "x"}], "incorrect_claims": []}))
+        self.assertTrue(O.check_role_output("final", {"verdict": "ok"}))
+        self.assertTrue(O.check_role_output("hunter", {"candidates": [], "coverage": [{"unit_id": "u", "status": "done"}]}))
+        self.assertEqual(O.check_role_output("final", {"verdict": "accept", "notes": ""}), [])
+
+    def test_unusable_validator_or_final_output_fails_closed(self):
+        res = self.run_it(responder(validate={"verdict": "supported", "notes": 5}))
+        self.assertEqual(res.run_status, "incomplete"); self.assertFalse(res.candidates[0]["validator_supported"])
+        res = self.run_it(responder(final={"verdict": "revise", "notes": ""}))
+        self.assertEqual(res.run_status, "incomplete")
+
+    def test_candidate_ids_stable_and_duplicates_collapsed(self):
+        res = self.run_it(responder(hunt={"candidates": [GOOD, dict(GOOD)], "coverage": []}))
+        self.assertEqual(len(res.candidates), 1); self.assertTrue(res.candidates[0]["id"].startswith("cand-"))
+        self.assertEqual(O.candidate_id(GOOD), O.candidate_id(dict(GOOD)))
+
+    def test_material_change_invalidates_earlier_validation(self):
+        c = dict(GOOD); c["id"] = O.candidate_id(c)
+        d1 = O.candidate_digest(c); c["root_cause"] = "changed"
+        self.assertNotEqual(d1, O.candidate_digest(c))
 
     def test_malformed_output_blocks_unit_and_run_is_incomplete(self):
         res = self.run_it(lambda role, prompt: "I found things, trust me")
