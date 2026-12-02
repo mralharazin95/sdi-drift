@@ -65,9 +65,9 @@ jobs:
           curl -sSL https://github.com/hadolint/hadolint/releases/download/v2.12.0/hadolint-Linux-x86_64 -o "$HOME/bin/hadolint"
           chmod +x "$HOME/bin/hadolint"
           curl -sSfL https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz | tar xz -C "$HOME/bin" trivy
-          hadolint --version
-          trivy --version
           echo "$HOME/bin" >> "$GITHUB_PATH"
+          "$HOME/bin/hadolint" --version
+          "$HOME/bin/trivy" --version
       - name: official SARIF schema
         run: curl -sSL https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json -o "$RUNNER_TEMP/sarif-schema.json"
       - run: SDI_SARIF_SCHEMA="$RUNNER_TEMP/sarif-schema.json" SDI_LIVE_IAC=1 python -m unittest tests.test_stage4 -v
