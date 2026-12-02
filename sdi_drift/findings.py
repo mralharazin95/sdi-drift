@@ -9,6 +9,7 @@ recorded reason). Scanner output alone never produces `confirmed`.
 from __future__ import annotations
 
 import collections.abc
+import datetime
 import fnmatch
 import hashlib
 import json
@@ -310,25 +311,63 @@ class VerifiedDoc(collections.abc.Mapping):
         return enforce_evidence(self.to_dict(), store, repo, run_id, strict, key, **kw)
 
 
-def trusted_view(doc, max_age=None) -> dict:
+SENSITIVE_MAX_AGE = 900  # seconds: freshness policy for security-sensitive consumers (remediation, lifecycle, export of `confirmed`)
+
+
+def _downgrade(out: dict, note: str) -> dict:
+    for f in out.get("findings", []) if isinstance(out.get("findings", []), list) else []:
+        if isinstance(f, dict) and f.get("verdict") == "confirmed":
+            f["verdict"] = "needs_validation"
+            ev = f.setdefault("evidence", {}) if isinstance(f.get("evidence", {}), dict) else {}
+            ev["evidence_status"] = "unverified"
+            ev["validation_note"] = note
+    return out
+
+
+def _revision_problem(d: dict, repo: Optional[str], require_revision: bool) -> str:
+    """Why the document's source-revision binding does not hold for `repo` now ('' when it holds or is not required)."""
+    ver = d.get("_verification") if isinstance(d, dict) else None
+    if not repo and not require_revision:
+        return ""
+    if not repo:
+        return "a source revision is required but no repository was given at this boundary"
+    if not isinstance(ver, dict) or not ver.get("tree_hash"):
+        return "the document carries no source-revision binding (it was not verified against a repository)"
+    try:
+        now = tree_hash(os.path.realpath(repo))
+    except OSError:
+        return "the current source revision could not be computed"
+    if now != ver["tree_hash"]:
+        return "the source tree changed after verification (bound " + ver["tree_hash"][:12] + ", now " + now[:12] + ")"
+    return ""
+
+
+def trusted_view(doc, max_age=None, repo=None, require_revision=False) -> dict:
     """Output/decision boundary for any consumer that re-emits findings. Always returns a fresh plain dict. A document that is not a
-    VerifiedDoc, fails its integrity check, or is older than `max_age` seconds has every `confirmed` entry shown as needs_validation."""
+    VerifiedDoc, fails its integrity check, is older than `max_age` seconds, or (when `repo` is given or `require_revision` is set) was
+    verified against a different source tree than `repo` now holds, has every `confirmed` entry shown as needs_validation. Integrity is not
+    currency: security-sensitive consumers pass `max_age=SENSITIVE_MAX_AGE` and `repo` (see `fresh_view`). Age is process-monotonic."""
     import copy
-    if isinstance(doc, VerifiedDoc) and type(doc) is VerifiedDoc and doc._intact() and (max_age is None or doc.age() <= max_age):
-        return doc.to_dict()
+    if isinstance(doc, VerifiedDoc) and type(doc) is VerifiedDoc and doc._intact():
+        d = doc.to_dict()
+        if max_age is not None and doc.age() > max_age:
+            return _downgrade(d, f"verification is older than the freshness policy ({int(doc.age())}s > {max_age}s); re-verify before relying on it")
+        prob = _revision_problem(d, repo, require_revision)
+        if prob:
+            return _downgrade(d, "verification no longer applies: " + prob)
+        return d
     if isinstance(doc, VerifiedDoc):
         try:
             doc = object.__getattribute__(doc, "_blob") and json.loads(object.__getattribute__(doc, "_blob"))
         except Exception:
             doc = {}
     out = copy.deepcopy(dict(doc)) if isinstance(doc, collections.abc.Mapping) else {}
-    for f in out.get("findings", []) if isinstance(out.get("findings", []), list) else []:
-        if isinstance(f, dict) and f.get("verdict") == "confirmed":
-            f["verdict"] = "needs_validation"
-            ev = f.setdefault("evidence", {}) if isinstance(f.get("evidence", {}), dict) else {}
-            ev["evidence_status"] = "unverified"
-            ev["validation_note"] = "claimed confirmed in an unverified, stale or altered document; not re-verified at this boundary"
-    return out
+    return _downgrade(out, "claimed confirmed in an unverified, stale or altered document; not re-verified at this boundary")
+
+
+def fresh_view(doc, repo: str) -> dict:
+    """The view a security-sensitive consumer should act on: intact, recent and verified against the current source tree."""
+    return trusted_view(doc, max_age=SENSITIVE_MAX_AGE, repo=repo, require_revision=True)
 
 
 def enforce_evidence(doc: dict, store=None, repo: str = ".", run_id=None, strict: bool = False, key=None, require_review: bool = False, register: bool = False):
@@ -362,6 +401,12 @@ def enforce_evidence(doc: dict, store=None, repo: str = ".", run_id=None, strict
             report["downgraded"].append({"id": f.get("id"), "reasons": reasons})
         else:
             report["verified"] += 1
+    try:  # bind the verification to the exact source tree and time it was checked against
+        rp = os.path.realpath(repo)
+        out["_verification"] = {"verified_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "repo": rp,
+                                "tree_hash": tree_hash(rp), "run_id": run_id or "", "strict": bool(strict), "require_review": bool(require_review)}
+    except OSError:
+        out.pop("_verification", None)
     return VerifiedDoc._mint(out, _MINT), report
 
 

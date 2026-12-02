@@ -255,6 +255,66 @@ class CoverageIntegrity(unittest.TestCase):
         self.assertEqual(A.validate_ledger(fu["ledger"]), [])
         self.assertEqual(A.ledger_summary(fu["ledger"])["run_status"], "incomplete")
 
+    # --- NEW-06: impact-aware revalidation -------------------------------------------------------------------------------------
+    def _reviewed(self, paths, arch=None):
+        led = self.C.seed_ledger(self.arch, "quick")
+        u = led["units"][0]
+        u.update(status="covered", reviewed_paths=paths, verification_method="manual trace", evidence=["notes"], assigned_reviewer="r1")
+        self.C.stamp_hashes(led, self.d, arch)
+        self.assertEqual(self.C.revalidate(led, self.d, arch)["reopened"], [], "unchanged tree must stay covered")
+        return led, u
+
+    def _w(self, rel, text):
+        full = os.path.join(self.d, rel); os.makedirs(os.path.dirname(full), exist_ok=True); open(full, "w").write(text)
+
+    def test_revalidation_reopens_when_a_callee_changes(self):
+        self._w("web/helper.py", "def h():\n    return 1\n"); self._w("web/util.py", "from web import helper\n\ndef f():\n    return helper.h()\n")
+        led, u = self._reviewed(["web/util.py"])
+        self._w("web/helper.py", "def h():\n    return 2\n")
+        r = self.C.revalidate(led, self.d)
+        self.assertEqual(r["reopened"], [u["id"]]); self.assertIn("dependency or caller scope changed", r["ledger"]["units"][0]["limitations"])
+
+    def test_revalidation_reopens_when_a_new_caller_appears(self):
+        self._w("web/util.py", "def f():\n    return 1\n")
+        led, u = self._reviewed(["web/util.py"])
+        self._w("web/new_caller.py", "from web import util\n\nutil.f()\n")
+        self.assertEqual(self.C.revalidate(led, self.d)["reopened"], [u["id"]])
+
+    def test_revalidation_reopens_when_configuration_changes(self):
+        self._w("web/util.py", "def f():\n    return 1\n"); self._w("settings.toml", "debug = false\n")
+        led, u = self._reviewed(["web/util.py"])
+        self._w("settings.toml", "debug = true\n")
+        r = self.C.revalidate(led, self.d)
+        self.assertEqual(r["reopened"], [u["id"]]); self.assertIn("configuration", r["ledger"]["units"][0]["limitations"])
+
+    def test_undeterminable_dependencies_invalidate_conservatively(self):
+        self._w("web/util.py", "import importlib\n\ndef f(n):\n    return importlib.import_module(n)\n"); self._w("web/other.py", "X = 1\n")
+        led, u = self._reviewed(["web/util.py"])
+        self.assertTrue(led["units"][0]["impact"]["conservative"])
+        self._w("web/other.py", "X = 2\n")   # same subsystem, not provably unrelated
+        self.assertEqual(self.C.revalidate(led, self.d)["reopened"], [u["id"]])
+        self._w("web/other.py", "X = 1\n")
+        led2, u2 = self._reviewed(["web/data.json"]) if (self._w("web/data.json", "{}") or True) else (None, None)
+        self.assertTrue(led2["units"][0]["impact"]["conservative"])
+
+    def test_unrelated_file_change_does_not_reopen(self):
+        self._w("web/util.py", "def f():\n    return 1\n"); self._w("lib/unrelated.py", "Y = 1\n")
+        led, u = self._reviewed(["web/util.py"])
+        self._w("lib/unrelated.py", "Y = 2\n")
+        self.assertEqual(self.C.revalidate(led, self.d)["reopened"], [])
+
+    def test_unstamped_impact_or_changed_architecture_reopens(self):
+        self._w("web/util.py", "def f():\n    return 1\n")
+        led, u = self._reviewed(["web/util.py"])
+        old = led["units"][0]; old.pop("impact")
+        self.assertEqual(self.C.revalidate(led, self.d)["reopened"], [u["id"]])        # legacy stamp without impact scope is not trusted
+        import copy
+        arch = copy.deepcopy(self.arch); arch.setdefault("entry_points_ast", []).append({"file": "web/util.py", "function": "f", "kind": "http-route", "authenticated_by": []})
+        led2, u2 = self._reviewed(["web/util.py"], arch)
+        arch2 = copy.deepcopy(arch); arch2["entry_points_ast"][-1]["authenticated_by"] = ["login_required"]
+        self.assertEqual(self.C.revalidate(led2, self.d, arch2)["reopened"], [u2["id"]])
+        self.assertEqual(self.C.revalidate(led2, self.d)["reopened"], [u2["id"]])       # arch required when it was stamped
+
     def test_prior_run_revalidation_reopens_changed_and_unstamped_units(self):
         led = self.C.seed_ledger(self.arch, "quick")
         u = led["units"][0]

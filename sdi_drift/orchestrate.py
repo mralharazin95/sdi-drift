@@ -438,13 +438,45 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
     gate = A.budget_gate(profile, max_invocations)
     log: List[Dict] = []
     res = RunResult(out_dir, "ok")
-    ledger = {"schema": A.LEDGER_SCHEMA, "units": []}
-    for p in pbs:
-        for ac in pb_full[p["id"]]["attack_classes"][:2]:
-            u = A.new_unit(f"{p['id']}:{ac}", p["id"], "see recon entry points", "untrusted input -> application", ac)
-            ledger["units"].append(u)
+    from . import coverage as COV
+    derived = COV.derive_units(arch, profile) if arch.get("entry_points_ast") else []
+    GENERIC = {"id": "general", "title": "General Security Review", "signals": [], "questions": [
+        "Which inputs from a lower-trust principal reach a sensitive sink, and what stops them?",
+        "Which entry points lack authentication or authorization that their neighbours have?"], "attack_classes": ["injection", "authz", "unreviewed-source"], "cwes": []}
+    if derived:
+        ledger = {"schema": A.LEDGER_SCHEMA, "profile": profile, "architecture_root": arch.get("root"), "basis": "architecture-derived", "units": derived,
+                  "undetermined_areas": dict(arch.get("undetermined") or {}), "excluded_areas": []}
+    else:
+        ledger = {"schema": A.LEDGER_SCHEMA, "profile": profile, "basis": "fallback-playbook-units", "units": [], "undetermined_areas": dict(arch.get("undetermined") or {}),
+                  "excluded_areas": [], "fallback_limitations": "no entry points could be derived from the source (unsupported language or no recognised entry points): "
+                  "units are generic playbook questions, not source-derived, so coverage claims are weaker"}
+        for p in pbs:
+            for ac in pb_full[p["id"]]["attack_classes"][:2]:
+                ledger["units"].append(A.new_unit(f"{p['id']}:{ac}", p["id"], "see recon entry points", "untrusted input -> application", ac))
+        res.incomplete_reasons.append("fallback coverage units used: architecture-aware coverage was not available for this source")
+    SYN = {"sql-injection": ["injection"], "command-injection": ["injection"], "code-injection": ["injection"], "template-injection": ["injection", "xss"],
+           "path-traversal": ["injection", "file-upload"], "ssrf": ["ssrf"], "unsafe-deserialization": ["injection"],
+           "authentication-authorization": ["token-validation", "privilege-escalation", "idor", "missing-function-check"]}
+    pb_full.setdefault("general", GENERIC)
+    if not pbs:
+        pbs = [{"id": "general", "title": GENERIC["title"], "matched_signals": []}]
+
+    def assign(units: List[Dict]) -> Dict[str, List[Dict]]:
+        """Each derived unit goes to the selected playbook that covers its attack class; anything else goes to the first selected playbook."""
+        out: Dict[str, List[Dict]] = {}
+        for u in units:
+            if not derived:
+                out.setdefault(u["subsystem"] if u["subsystem"] in pb_full else (pbs[0]["id"] if pbs else "general"), []).append(u)
+                continue
+            want = SYN.get(u["attack_class"], [u["attack_class"]])
+            pid = next((p["id"] for p in pbs if set(want) & set(pb_full[p["id"]]["attack_classes"])), pbs[0]["id"] if pbs else "general")
+            out.setdefault(pid, []).append(u)
+        return out
+    if derived:
+        ledger_errs = COV.check_against_architecture(ledger, arch)
+        res.incomplete_reasons += [f"architecture consistency: {e}" for e in ledger_errs[:5]]
     if gate["run_status"] == "incomplete":
-        res.run_status, res.incomplete_reasons = "incomplete", [gate["incomplete_reason"]]
+        res.run_status, res.incomplete_reasons = "incomplete", res.incomplete_reasons + [gate["incomplete_reason"]]
         res.ledger = ledger
         _write_all(res, arch, log, adapters=(hunter, validator, critic), profile=profile, gate=gate, repo=repo, key=key)
         return res
@@ -453,30 +485,30 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
     try:
         snap = repo
         cands: List[Dict] = []
-        # hunting waves
-        for p in pbs[: spec["hunter_waves"] * 6]:
-            units = [u for u in ledger["units"] if u["subsystem"] == p["id"]]
+
+        def hunt(p: Dict, units: List[Dict], tag: str) -> bool:
+            """One hunter invocation for the units of one playbook. Returns False when the hunt could not run for lack of budget."""
             mine: List[Dict] = []
-            doc = _call(hunter, "hunter:" + p["id"], hunter_prompt(pb_full[p["id"]], arch, units), snap, timeout, budget, log)
+            doc = _call(hunter, tag + ":" + p["id"], hunter_prompt(pb_full[p["id"]], arch, units), snap, timeout, budget, log)
             if doc is not None:
                 bad = check_role_output("hunter", doc)
                 if bad:
                     log[-1]["rejected"] = "schema: " + "; ".join(bad)[:300]
-                    res.incomplete_reasons.append(f"hunter:{p['id']} output rejected by the role schema")
+                    res.incomplete_reasons.append(f"{tag}:{p['id']} output rejected by the role schema")
                     doc = None
             if doc is None:
                 if not budget.can_spend(1):
                     res.incomplete_reasons.append("budget_exhausted_before_all_playbooks_were_hunted")
-                    break
+                    return False
                 for u in units:
                     u["status"], u["limitations"] = "blocked", "hunter invocation failed or returned output outside the contract"
-                continue
+                return True
             for c in (doc.get("candidates", []) if isinstance(doc, dict) else []):
                 why = check_candidate(c, repo) or missing_required(c)
                 if why:
                     res.dropped.append({"playbook": p["id"], "reasons": why})
                     continue
-                c["discovered_by"] = {"id": f"hunter:{p['id']}", "model": log[-1]["model"], "adapter": log[-1]["adapter"]}
+                c["discovered_by"] = {"id": f"{tag}:{p['id']}", "model": log[-1]["model"], "adapter": log[-1]["adapter"]}
                 c.setdefault("kind", "vulnerability")
                 c["id"] = candidate_id(c)
                 if any(x["id"] == c["id"] for x in cands):
@@ -493,42 +525,56 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
                     continue
                 u.update({"status": x["status"], "reviewed_paths": [q for q in x.get("reviewed_paths", []) if _in_repo(repo, q)],
                           "verification_method": str(x.get("verification_method", "")), "evidence": list(x.get("evidence", []))[:5],
-                          "assigned_reviewer": "hunter:" + p["id"], "limitations": str(x.get("limitations", ""))})
+                          "assigned_reviewer": f"{tag}:{p['id']}", "limitations": str(x.get("limitations", ""))})
                 if u["status"] == "candidate":
-                    u["candidate_ids"] = sorted(c["id"] for c in mine if c["file"] in u["reviewed_paths"])
+                    u["candidate_ids"] = sorted(c["id"] for c in mine if c["file"] in u["reviewed_paths"] and (not derived or u["id"] in COV.associate(c, ledger)))
                     if not u["candidate_ids"]:   # fail closed: a candidate claim must point at a real, matching candidate
-                        u["status"], u["limitations"] = "deferred", "reported a candidate but none of this hunter's candidates is in the unit's reviewed paths"
-        # independent validation (each candidate: a fresh invocation by a different reviewer id)
+                        u["status"], u["limitations"] = "deferred", "reported a candidate but none of this hunter's candidates matches the unit's reviewed paths, component and attack class"
+            return True
+
         final: List[Dict] = []
-        for i, c in enumerate(cands):
-            c["validator"] = {"id": f"validator:{i}", "model": validator.model, "adapter": validator.name}
-            c["confirmed_by_agent"] = False
-            doc = _call(validator, f"validator:{i}", validator_prompt({k: v for k, v in c.items() if k not in ("validator",)}), snap, timeout, budget, log, from_reserve=True)
-            if doc is not None:
-                bad = check_role_output("validator", doc)
-                if bad:
-                    log[-1]["rejected"] = "schema: " + "; ".join(bad)[:300]
-                    doc = None
-            verdict = (doc or {}).get("verdict") if isinstance(doc, dict) else None
-            if doc is None:
-                res.incomplete_reasons.append(f"no usable validator verdict for {c['id']}")
-            c["validated_digest"] = c["record_digest"]
-            c["verifier"] = {"verdict": "needs_validation", "reviewer_id": c["validator"]["id"], "notes": str((doc or {}).get("notes", ""))[:500] if isinstance(doc, dict) else "", "reject_reason": ""}
-            if verdict == "rejected":
-                reason = str(doc.get("reject_reason", "")).strip()
-                if reason:
-                    c["verifier"].update({"verdict": "rejected", "reject_reason": reason[:500]})
-                else:
-                    c["verifier"]["notes"] += " (rejection ignored: no reason given)"
-            elif verdict not in ("supported", "needs_validation"):
-                c["verifier"]["notes"] += " (validator output unusable; stays unvalidated)"
-            c["validator_supported"] = verdict == "supported"
-            ind = A.validate_candidate({**c, "validator": c["validator"], "discovered_by": c["discovered_by"]}, strict=True)
-            c["independence_errors"] = [e for e in ind if "validator" in e or "cannot validate" in e]
-            final.append(c)
-        # critic
+
+        def validate_new(start: int) -> None:
+            """Independent validation (fresh invocation, different reviewer id) for every candidate from `start` on."""
+            for i in range(start, len(cands)):
+                c = cands[i]
+                c["validator"] = {"id": f"validator:{i}", "model": validator.model, "adapter": validator.name}
+                c["confirmed_by_agent"] = False
+                doc = _call(validator, f"validator:{i}", validator_prompt({k: v for k, v in c.items() if k not in ("validator",)}), snap, timeout, budget, log, from_reserve=True)
+                if doc is not None:
+                    bad = check_role_output("validator", doc)
+                    if bad:
+                        log[-1]["rejected"] = "schema: " + "; ".join(bad)[:300]
+                        doc = None
+                verdict = (doc or {}).get("verdict") if isinstance(doc, dict) else None
+                if doc is None:
+                    res.incomplete_reasons.append(f"no usable validator verdict for {c['id']}")
+                c["validated_digest"] = c["record_digest"]
+                c["verifier"] = {"verdict": "needs_validation", "reviewer_id": c["validator"]["id"], "notes": str((doc or {}).get("notes", ""))[:500] if isinstance(doc, dict) else "", "reject_reason": ""}
+                if verdict == "rejected":
+                    reason = str(doc.get("reject_reason", "")).strip()
+                    if reason:
+                        c["verifier"].update({"verdict": "rejected", "reject_reason": reason[:500]})
+                    else:
+                        c["verifier"]["notes"] += " (rejection ignored: no reason given)"
+                elif verdict not in ("supported", "needs_validation"):
+                    c["verifier"]["notes"] += " (validator output unusable; stays unvalidated)"
+                c["validator_supported"] = verdict == "supported"
+                ind = A.validate_candidate({**c, "validator": c["validator"], "discovered_by": c["discovered_by"]}, strict=True)
+                c["independence_errors"] = [e for e in ind if "validator" in e or "cannot validate" in e]
+                final.append(c)
+
+        # hunting waves
+        for pid, units in list(assign(ledger["units"]).items())[: spec["hunter_waves"] * 6]:
+            if not hunt({"id": pid}, units, "hunter"):
+                break
+        validate_new(0)
+        # critic and bounded follow-up hunting: review coverage, hunt what is unexamined or disputed, validate what that finds, re-evaluate
         det = A.critic(ledger, arch)
         wrong: set = set()
+        attempted: set = set()
+        followup_cap = {"quick": 0, "standard": 1, "deep": 2}[profile]
+        followup_done = 0
         for rnd in range(spec["critic_calls"]):
             cdoc = _call(critic, f"critic:{rnd}", critic_prompt(ledger, arch, det), snap, timeout, budget, log, from_reserve=True)
             if cdoc is not None:
@@ -543,10 +589,25 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
             for u in ledger["units"]:
                 if u["id"] in wrong and u["status"] == "covered":
                     u["status"], u["limitations"] = "planned", "critic disputed this coverage claim"
-            from . import coverage as _cov
-            fu = _cov.follow_up(ledger, arch)         # gaps become explicit planned units; the ledger stays incomplete until handled
+            fu = COV.follow_up(ledger, arch)          # unexamined scope becomes explicit planned units
             ledger["units"] = fu["ledger"]["units"]
+            if followup_done < followup_cap:
+                todo = [u for u in ledger["units"] if u["status"] == "planned" and u["id"] not in attempted and (u["id"] in fu["added"] or u["id"] in wrong)]
+                if todo and budget.can_spend(1):
+                    followup_done += 1
+                    start = len(cands)
+                    for pid, units in list(assign(todo).items())[:3]:
+                        if not budget.can_spend(1):
+                            break
+                        attempted |= {u["id"] for u in units}
+                        if not hunt({"id": pid}, units, f"followup{followup_done}"):
+                            break
+                    validate_new(start)
+                elif todo:
+                    res.incomplete_reasons.append("follow-up hunting skipped: no hunting budget left after the reserve for verification")
             det = A.critic(ledger, arch)
+        if derived:
+            res.incomplete_reasons += [f"candidate/unit association: {e}" for e in COV.link_candidates(ledger, cands)[:5]]
         # final verification of records that survived
         for c in final:
             if c["verifier"]["verdict"] == "rejected":
@@ -572,6 +633,7 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
             res.incomplete_reasons.append(f"{det2['unexamined_count']} source path(s) not examined by any covered unit")
     finally:
         shutil.rmtree(snaps, ignore_errors=True)
+    COV.stamp_hashes(ledger, repo, arch)   # prior-run revalidation needs the review's content and impact stamps
     res.ledger = ledger
     res.agents_launched = sum(1 for l in log if "skipped" not in l)
     res.simulated = any(l.get("simulated") for l in log)
