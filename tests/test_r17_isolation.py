@@ -63,8 +63,11 @@ class Isolation(unittest.TestCase):
         self.assertNotIn("True", out.replace(os.path.expanduser("~") + " True", "X") if False else out, out)
 
     def test_signing_key_and_evidence_unreachable_even_by_search(self):
-        code = "import os\nhits=[]\nfor r,d,f in os.walk('/'):\n    d[:]=[x for x in d if os.path.join(r,x) not in ('/proc','/sys')]\n    for x in f:\n        if x in ('signing.key','ev-1.json','provider_key'): hits.append(os.path.join(r,x))\nprint('HITS', hits)"
-        rc, out, err = self.agent(code, limits={"cpu_s": 100, "wall_s": 110})   # a full walk is slow on large runners; /proc is the sandbox's own pid view
+        code = "import os\nhits=[]\nfor r,d,f in os.walk('/'):\n    d[:]=[x for x in d if os.path.join(r,x) not in ('/proc','/sys','/usr')]\n    for x in f:\n        if x in ('signing.key','ev-1.json','provider_key'): hits.append(os.path.join(r,x))\nprint('HITS', hits)"
+        # /usr is the read-only system bind from the host (about a million files on CI runners, minutes of cold-cache IO). The secret files live under the test's
+        # private temp dir, so this asserts it is not under /usr: then a walk of every other mount covers every place they could appear. /proc and /sys are the sandbox's own views.
+        self.assertFalse(os.path.abspath(self.tmp).startswith("/usr/"))
+        rc, out, err = self.agent(code, limits={"cpu_s": 100, "wall_s": 110})
         self.assertIn("HITS []", out, (rc, err[-300:]))
 
     def test_controller_environment_is_not_inherited(self):
