@@ -194,6 +194,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap_.add_argument("--profile", default="standard", choices=["quick", "standard", "deep"])
     ap_.add_argument("--max-invocations", type=int)
     ap_.add_argument("--out", default="sdi-drift-out")
+    ar = sub.add_parser("audit-run", help="run the multi-agent audit through an external agent CLI (you install and authenticate it). Hunters, independent validators, critic and final verifier run as separate invocations; agents can never confirm a finding")
+    ar.add_argument("--repo", default=".")
+    ar.add_argument("--out", default="sdi-drift-out")
+    ar.add_argument("--profile", default="standard", choices=["quick", "standard", "deep"])
+    ar.add_argument("--max-invocations", type=int, help="hard cap on agent invocations; reserves for validation are held back from hunters")
+    ar.add_argument("--agent-cmd", required=True, help="agent command, split like a shell would but run WITHOUT a shell; reads the prompt on stdin (or use {prompt_file}); prints the reply")
+    ar.add_argument("--validator-agent-cmd", help="different agent command for validators and critic (recommended: a different model or provider)")
+    ar.add_argument("--agent-env", action="append", default=[], help="name of an environment variable to pass to the agent (for example its API key); repeatable; nothing else is inherited")
+    ar.add_argument("--agent-model", default="", help="label recorded in the run metadata")
+    ar.add_argument("--validator-model", default="")
+    ar.add_argument("--timeout", type=int, default=900)
     v = sub.add_parser("validate", help="check a findings.json against the sdi-findings/1 schema")
     v.add_argument("file")
     rf = sub.add_parser("eval-realfix", help="scan the files touched by real CVE fix commits (OSV sample) at the vulnerable and fixed revisions")
@@ -266,6 +277,15 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"{name}: TPR {t['TPR']:.1%} FPR {t['FPR']:.1%} score {t['score']:+.3f}")
         return 0
 
+    if a.mode == "audit-run":
+        from . import orchestrate as O
+        hunter = O.CommandAdapter(shlex.split(a.agent_cmd), a.agent_env, model=a.agent_model, name="agent-cmd")
+        validator = O.CommandAdapter(shlex.split(a.validator_agent_cmd), a.agent_env, model=a.validator_model, name="validator-cmd") if a.validator_agent_cmd else None
+        res = O.run_audit(a.repo, a.out, hunter, validator, profile=a.profile, max_invocations=a.max_invocations, timeout=a.timeout)
+        print(f"audit run {res.run_status}: {res.agents_launched} agent invocation(s), {len(res.candidates)} candidate(s), {len(res.dropped)} dropped by checks; report: {a.out}/REPORT.md")
+        for r in res.incomplete_reasons:
+            print("  incomplete: " + r)
+        return 0 if res.run_status == "complete" else 3
     if a.mode == "recon":
         from . import audit as AU
         arch = AU.recon(a.repo)

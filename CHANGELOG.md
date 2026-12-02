@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased (Stage 3b, orchestration)
+- `sdi-drift audit-run`, `sdi_drift/orchestrate.py`: adapter-based multi-agent audit (hunters, independent validators, critic, final verification), budget reserves, run metadata and REPORT.md. Agents cannot confirm. Tested with a test double and a stub program only. ADR 0004.
+
 ## Unreleased (Stage 3, partial)
 - `sdi_drift/audit.py`, commands `recon`, `coverage`, `audit-plan`; 23 hunting playbooks; coverage ledger validator and critic; profiles and budget gate; candidate validation rules. No agent orchestration yet (plans say prompts-only). ADR 0003.
 
