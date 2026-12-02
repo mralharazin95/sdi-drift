@@ -143,3 +143,46 @@ class Profiles(Fx):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StrictPolicyModel(unittest.TestCase):
+    """Reproduced weaknesses: these command lines were accepted by the substring-based lint (see docs/remediation/TRACKER.md R-09)."""
+    BASE = ["docker", "run", "--rm", "--name", "n", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--pids-limit", "128", "--memory", "512m", "--cpus", "1", "--read-only", "--tmpfs", "/tmp:rw,size=64m", "-u", "1000:1000",
+            "-e", "HOME=/tmp", "-v", "/s:/work:ro", "-w", "/work", "img", "python", "t.py"]
+
+    def ins(self, extra):
+        return self.BASE[:2] + extra + self.BASE[2:]
+
+    def test_base_accepted(self):
+        self.assertEqual(X.lint_docker_argv(self.BASE), [])
+
+    def test_conflicting_duplicate_and_unknown_options_rejected(self):
+        for e in (["--read-only=false"], ["--security-opt", "no-new-privileges=false"], ["--security-opt", "seccomp=unconfined"],
+                  ["--pull", "always"], ["--ulimit", "nofile=1"], ["--entrypoint", "sh"], ["--network", "none"], ["-u", "0"],
+                  ["--add-host", "x:1.1.1.1"], ["--cap-add", "SYS_ADMIN"], ["--privileged"], ["--pid=host"]):
+            self.assertTrue(X.lint_docker_argv(self.ins(e)), e)
+
+
+class BoundedRun(unittest.TestCase):
+    def test_output_flood_is_bounded_and_killed(self):
+        import sys, time
+        t0 = time.time()
+        rc, out, err, timed, trunc = X.run_bounded([sys.executable, "-c", "import sys\nwhile True: sys.stdout.write('x'*65536)"], timeout=30, max_bytes=1 << 16)
+        self.assertLessEqual(len(out), 1 << 16)
+        self.assertTrue(trunc)
+        self.assertTrue(timed)  # flood treated as a violation, whole group killed
+        self.assertLess(time.time() - t0, 25)
+
+    def test_timeout_kills_the_whole_process_group(self):
+        import sys, tempfile, time, os
+        marker = os.path.join(tempfile.mkdtemp(), "alive")
+        child = os.path.join(os.path.dirname(marker), "child.py")
+        open(child, "w").write("import time\ntime.sleep(3)\nopen(%r, 'w').write('x')\n" % marker)
+        parent = os.path.join(os.path.dirname(marker), "parent.py")
+        open(parent, "w").write("import subprocess, sys, time\nsubprocess.Popen([sys.executable, %r])\ntime.sleep(60)\n" % child)
+        code = None
+        rc, out, err, timed, trunc = X.run_bounded([sys.executable, parent], timeout=1, max_bytes=1024)
+        self.assertTrue(timed)
+        time.sleep(4)
+        self.assertFalse(os.path.exists(marker), "a child outlived the timeout")

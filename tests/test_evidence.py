@@ -247,6 +247,27 @@ class EmitIntegration(Fx):
 
 @unittest.skipIf(docker_works() is not None, "BLOCKER: Docker is not usable here (" + str(docker_works()) + "); real sandboxed reproduction NOT executed")
 class RealDocker(Fx):
+    @classmethod
+    def setUpClass(cls):
+        # the operator step the runner deliberately does not do for them: make the image available locally
+        from sdi_drift.sandbox import docker_works
+        if docker_works() is None:
+            subprocess.run(["docker", "pull", "-q", "python:3.12-slim"], capture_output=True, timeout=600)
+
+    def test_isolation_assumptions_hold_in_a_real_container(self):
+        """Independent check behind the B108 rationale: /tmp in the container is a tmpfs, the root is read-only, no network, no caps."""
+        from sdi_drift.sandbox import resolve, docker_works
+        if docker_works() is not None:
+            self.skipTest("Docker not available")
+        from sdi_drift import execprofile as X
+        sb = resolve("docker")
+        d = tempfile.mkdtemp()
+        cmd = E._docker_argv(sb, d, ["python", "-c", "pass"], "sdi-iso-" + os.urandom(3).hex())
+        prefix = cmd[:len(cmd) - 3]
+        ok, why, res = X.probe_sandbox(prefix, [])
+        self.assertTrue(ok, (why, res))
+        self.assertEqual(X.lint_docker_argv(cmd), [])
+
     def test_genuine_sandboxed_reproduction(self):
         open(os.path.join(self.repo, "repro.py"), "w").write(
             "import json\nprint('%s' + json.dumps({'fingerprint': '%s', 'outcome': 'boundary_violated'}))\n" % (E.OUTCOME_PREFIX, FP))
