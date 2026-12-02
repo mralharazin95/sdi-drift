@@ -39,7 +39,7 @@ python -m sdi_drift --help
 - Results are only comparable within the same scanner and ruleset. A scanner cannot see everything: "no new findings" means none that this scanner reports. An agent can hide a problem from the scanner (for example by splitting a secret into pieces); sdi-drift accepts such a patch, and `tests/test_v03.py` demonstrates it on purpose. Human review is the control for that.
 - Secret redaction and untrusted-data fencing are best-effort; they reduce risk and do not stop prompt injection or leaks.
 - SDI weights are a heuristic, not a calibrated risk score.
-- A git worktree is not a sandbox. The agent and your test command run with your permissions; use a container with no network.
+- A git worktree is not a sandbox. The agent itself runs with your permissions. `--sandbox auto` (the default) runs the test commands in a Docker container with no network when Docker is usable, and labels the evidence "unsandboxed" when it is not; only `--sandbox docker` fails closed when Docker is missing.
 - No software is vulnerability-free. This tool reduces specific risks and documents the rest. See [THREAT_MODEL.md](THREAT_MODEL.md) and [SECURITY.md](SECURITY.md).
 - Author: Mahmoud J. M. Alharazin. The accompanying paper is under review at Computers & Security.
 
@@ -134,13 +134,16 @@ What happens:
    - your test command passes (and it must pass on the baseline first)
    - every accepted patch is committed and re-verified in a fresh checkout (re-scan with the same scanner and re-run the tests), so untracked or ignored files in the agent's worktree cannot matter. On by default; `--no-clean-verify` turns it off (not recommended)
    - optional test-first gate: `--security-test-cmd "pytest tests/test_sec.py"` (repeatable). Each such test must **fail on the baseline** (otherwise it proves nothing and the run refuses to start) and **pass after the patch**, in the worktree and in the fresh checkout. Add `--security-test-file` globs so the agent cannot edit them, and keep these tests out of `--test-cmd`. With it the result is labelled "test-backed"; without it, "scanner-only"
+   - optional mutation check (on by default with security tests; `--no-revert-check` turns it off): the patch is reverted and every security test must **fail again**, or the test does not detect the vulnerability and the round is rejected. A run that passes is labelled "mutation-checked"
+   - optional second-opinion gate: `--also-scan "<scanner cmd>"` (repeatable, same `{src}`/`{out}` contract). The patch must clear the targeted findings under **every** scanner and introduce none under any of them. This catches patches that fool one scanner's rules, such as aliasing a secret so only one scanner still sees it
+   - optional container sandbox: `--sandbox auto` (default) runs the test commands in Docker with `--network none --cap-drop ALL --read-only` when Docker is usable, labels the evidence "unsandboxed" when it is not, and never fails the run for it. `--sandbox docker` fails closed when Docker is missing; `--sandbox off` never uses it. Commands must be runnable inside the image (`--sandbox-image`, default `python:3.12-slim`). Check your setup with `bash scripts/verify_docker.sh`
 5. Every round is written to a hash-chained `ledger.jsonl` (brief hash, diff hash, scan hash, verdict, gate failures), plus a `report.html`. The report also shows **repair-induced drift**: the security score added by the repair attempts themselves, including rejected ones.
 
-Add `--pr-body review.md` to write a Markdown review bundle: findings, per-round evidence, the evidence level (test-backed or scanner-only), what was not checked, and a reviewer checklist. It is built only from the run's own data. The tool never opens a pull request.
+Add `--pr-body review.md` to write a Markdown review bundle: findings, per-round evidence, the evidence level (mutation-checked, test-backed or scanner-only), the sandbox state, what was not checked, and a reviewer checklist. It is built only from the run's own data. The tool never opens a pull request.
 
 The result is worded "absent under scanner X, tests passing, human review required". It is never "fixed" or "secure". Exit code 0 only if every targeted finding is absent; 1 otherwise.
 
-Safety notes: run untrusted agents and test commands in a container or VM with no network. `sdi-drift` is not a sandbox. The hash chain detects accidental corruption and partial edits only. It is not signed, so anyone can rewrite the whole file; keep a copy in CI if you need stronger evidence. A try-it demo with a toy scanner and a scripted agent: `python examples/run_demo.py`.
+Safety notes: the agent you plug in runs with your permissions, so run untrusted agents in a container or VM with no network. The test commands can be containerised with `--sandbox` (see above); the report always says whether they were. `sdi-drift` is not a sandbox itself. The hash chain detects accidental corruption and partial edits only. It is not signed, so anyone can rewrite the whole file; keep a copy in CI if you need stronger evidence. A try-it demo with a toy scanner and a scripted agent: `python examples/run_demo.py`.
 
 ## What it does not do
 
@@ -258,13 +261,16 @@ sdi-drift fix --since main~5 \
    - أمر الاختبار ينجح (ويجب أن ينجح على الأساس أولا)
    - كل تعديل مقبول يُثبَّت (commit) ويُعاد التحقق منه في نسخة نظيفة جديدة (إعادة الفحص بالفاحص نفسه وإعادة الاختبارات)، حتى لا تؤثر ملفات غير متتبعة أو مستثناة في شجرة عمل الوكيل. مفعّل افتراضيا، ويعطّله `--no-clean-verify` (لا يُنصح بذلك)
    - بوابة اختيارية «الاختبار أولا»: `--security-test-cmd "pytest tests/test_sec.py"` (قابل للتكرار). يجب أن يفشل كل اختبار منها **على الأساس** (وإلا فهو لا يثبت شيئا ويرفض التشغيل أن يبدأ)، وأن **ينجح بعد التعديل**، في شجرة العمل وفي النسخة النظيفة. أضف أنماط `--security-test-file` ليتعذر على الوكيل تعديلها، وأبقِها خارج `--test-cmd`. معها توصف النتيجة بأنها «مدعومة باختبار»، وبدونها «بحسب الفاحص فقط»
+   - فحص تحوير اختياري (مفعّل افتراضيا مع اختبارات الأمان، ويعطّله `--no-revert-check`): يُراجَع التعديل بالتراجع عنه ويجب أن **يفشل** كل اختبار أمان من جديد، وإلا فالاختبار لا يكشف الثغرة فعلا وتُرفض الجولة. التشغيل الناجح يوصف بأنه «مؤكد بالتحوير»
+   - بوابة رأي ثان اختيارية: `--also-scan "<أمر فاحص>"` (قابل للتكرار، بعقد `{src}`/`{out}` نفسه). يجب أن يزيل التعديل الاكتشافات المستهدفة بحسب **كل** فاحص دون أن يضيف شيئا لدى أي منها. هذا يكشف التعديلات التي تخدع قواعد فاحص واحد، مثل إخفاء السر عبر متغير وسيط
+   - عزل اختياري بالحاويات: `--sandbox auto` (الافتراضي) يشغّل أوامر الاختبار داخل Docker بلا شبكة (`--network none --cap-drop ALL --read-only`) عندما يتوفر Docker، ويوسم الدليل بأنه «دون عزل» عندما لا يتوفر، ولا يفشل التشغيل بسبب ذلك. الوضع `--sandbox docker` يفشل بأمان عند غياب Docker، و`--sandbox off` لا يستخدمه أبدا. يجب أن تعمل الأوامر داخل الصورة (`--sandbox-image`، الافتراضية `python:3.12-slim`). تحقق من إعدادك بالأمر `bash scripts/verify_docker.sh`
 5. تُسجَّل كل جولة في سجل `ledger.jsonl` مترابط بالبصمات (بصمة الموجز، وبصمة الفرق، وبصمة الفحص، والحكم، والبوابات الفاشلة)، مع `report.html`. ويعرض التقرير أيضا **الانحراف الناتج عن الإصلاح**: الدرجة الأمنية التي أضافتها محاولات الإصلاح نفسها، بما فيها المرفوضة.
 
-أضف `--pr-body review.md` لكتابة حزمة مراجعة بصيغة Markdown: الاكتشافات، وأدلة كل جولة، ومستوى الدليل (مدعوم باختبار أو بحسب الفاحص فقط)، وما لم يُفحص، وقائمة تحقق للمراجع. تُبنى من بيانات التشغيل نفسه فقط، والأداة لا تفتح طلب دمج أبدا.
+أضف `--pr-body review.md` لكتابة حزمة مراجعة بصيغة Markdown: الاكتشافات، وأدلة كل جولة، ومستوى الدليل (مؤكد بالتحوير، أو مدعوم باختبار، أو بحسب الفاحص فقط)، وحالة العزل، وما لم يُفحص، وقائمة تحقق للمراجع. تُبنى من بيانات التشغيل نفسه فقط، والأداة لا تفتح طلب دمج أبدا.
 
 صياغة النتيجة دائما: «غائب بحسب الفاحص X، والاختبارات ناجحة، والمراجعة البشرية مطلوبة». لا تُكتب أبدا عبارة «تم الإصلاح» أو «آمن». رمز الخروج 0 فقط إذا غابت كل الاكتشافات المستهدفة، وإلا 1.
 
-ملاحظات أمان: شغّل الوكلاء غير الموثوقين وأوامر الاختبار داخل حاوية أو جهاز افتراضي دون شبكة. `sdi-drift` ليست بيئة معزولة (sandbox). السلسلة المترابطة بالبصمات تكشف التلف العرضي والتعديل الجزئي فقط. وهي غير موقعة رقميا، فيستطيع أي شخص إعادة كتابة الملف كله، فاحتفظ بنسخة في CI إن احتجت دليلا أقوى. للتجربة السريعة بفاحص بسيط ووكيل مبرمج مسبقا: `python examples/run_demo.py`.
+ملاحظات أمان: الوكيل الذي تصله بالأداة يعمل بصلاحياتك، فشغّل الوكلاء غير الموثوقين داخل حاوية أو جهاز افتراضي دون شبكة. أما أوامر الاختبار فيمكن عزلها بالحاويات عبر `--sandbox` (انظر أعلاه)، والتقرير يوضح دائما ما إذا جرى ذلك. `sdi-drift` ليست بيئة معزولة بذاتها. السلسلة المترابطة بالبصمات تكشف التلف العرضي والتعديل الجزئي فقط. وهي غير موقعة رقميا، فيستطيع أي شخص إعادة كتابة الملف كله، فاحتفظ بنسخة في CI إن احتجت دليلا أقوى. للتجربة السريعة بفاحص بسيط ووكيل مبرمج مسبقا: `python examples/run_demo.py`.
 
 ### الحالة والحدود بصراحة
 

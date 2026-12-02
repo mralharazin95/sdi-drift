@@ -1,0 +1,69 @@
+{
+  "branch": "sdi-drift/fix-20261202-045903-1ba32c",
+  "base": "b587c8bf82c0259e1745049432507278965201b3",
+  "rounds": [
+    {
+      "round": 1,
+      "verdict": "rejected",
+      "gate_failures": [
+        "1 new finding(s) introduced by the patch",
+        "tests fail after the patch"
+      ],
+      "diff_lines": 2,
+      "score_after": 4.5,
+      "diff": "diff --git a/app.py b/app.py\nindex e8b94d8..67a08d4 100644\n--- a/app.py\n+++ b/app.py\n@@ -13,4 +13,4 @@ def c():\n     return 3\n \n \n-PASSWORD = 'hunter2'\n+Q = 'SELECT ' + os.environ['X']\n",
+      "hash": "fb01f42dce240ddb2a31d82ffb3c7be9aa17d62c96541ac6a6c622e7410332cc",
+      "clean_checkout": null,
+      "mutation_check": null
+    },
+    {
+      "round": 2,
+      "verdict": "accepted",
+      "gate_failures": [],
+      "diff_lines": 2,
+      "score_after": 0,
+      "diff": "diff --git a/app.py b/app.py\nindex e8b94d8..4dde01a 100644\n--- a/app.py\n+++ b/app.py\n@@ -13,4 +13,4 @@ def c():\n     return 3\n \n \n-PASSWORD = 'hunter2'\n+PASSWORD = os.environ.get('PW')\n",
+      "hash": "021b7f51a38a2196a6eb13ab2e972c858d48517373b6f5274c50433581765e04",
+      "clean_checkout": true,
+      "mutation_check": null
+    }
+  ],
+  "accepted_rounds": 1,
+  "sandbox": {
+    "requested": "auto",
+    "effective": "none",
+    "label": "unsandboxed",
+    "reason": "docker not found on PATH"
+  },
+  "noise_check": {
+    "findings_a": 1,
+    "findings_b": 1,
+    "only_in_a": 0,
+    "only_in_b": 0,
+    "unstable_fraction": 0.0,
+    "stable": true
+  },
+  "initial_targets": 1,
+  "score_before": 6.0,
+  "scanner": "fake 1 ruleset 3d99294e3afb",
+  "test_backed": false,
+  "security_tests": [],
+  "differential_scanners": [],
+  "targets": [
+    {
+      "rule": "hardcoded",
+      "cwe": "CWE-798",
+      "severity": "HIGH",
+      "file": "app.py",
+      "line": 16,
+      "id": "42dba40e897e2625"
+    }
+  ],
+  "repair_induced_drift": 4.5,
+  "remaining_targets": 0,
+  "evidence_label": "scanner-only",
+  "verdict": "all targeted findings absent under the scanner above, tests passing; human review required",
+  "score_after": 0,
+  "ledger_verified": true,
+  "ledger": "/home/sandbox/work/sdi-drift/demo-out/ledger.jsonl"
+}

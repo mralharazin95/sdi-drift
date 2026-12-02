@@ -16,6 +16,6 @@
 | Hash-chained ledger | accidental corruption, partial edits | whole-file rewrite (unsigned) |
 | Brief fencing, secret redaction | some leaks and injections (best-effort) | determined prompt injection |
 
-**Out of scope:** sandboxing. A git worktree shares `.git/hooks` and `.git/config` with the main repo, and the test command runs agent-written code. Run `fix` in a container or VM with no network. Hook and config integrity checks are planned.
+**Partially out of scope:** sandboxing. The agent itself always runs with your permissions, so run untrusted agents in a container or VM with no network. The test commands can run in a Docker container with `--sandbox` (no network, capabilities dropped, read-only root): `auto` uses Docker when usable and labels the evidence "unsandboxed" otherwise; only an explicit `--sandbox docker` fails closed. A container limits what a test run can reach; it is not a proof of safety. A git worktree shares `.git/hooks` and `.git/config` with the main repo. Hook and config integrity checks are planned.
 
 No claim of security is made. SDI weights are a heuristic.

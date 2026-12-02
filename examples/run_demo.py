@@ -23,5 +23,7 @@ for a in (["init", "-q", "-b", "main"], ["config", "user.email", "t@t"], ["confi
     subprocess.run(["git", *a], cwd=repo, check=True)
 py = sys.executable
 out = os.path.abspath("demo-out")
-sys.exit(main(["fix", "--repo", repo, "--scan-cmd", f"{py} {t}/scanner.py {{src}} {{out}}", "--test-cmd", f"{py} tests/check.py",
-               "--agent-cmd", f"{py} {t}/agent.py {{src}}", "--max-rounds", "3", "--out", out]))
+extra = sys.argv[1:]  # e.g. --sandbox auto (test command then uses the image's own python3)
+test_cmd = "python3 tests/check.py" if any(a.startswith("--sandbox") and a != "--sandbox=off" and a != "off" for a in extra) else f"{py} tests/check.py"
+sys.exit(main(["fix", "--repo", repo, "--scan-cmd", f"{py} {t}/scanner.py {{src}} {{out}}", "--test-cmd", test_cmd,
+               "--agent-cmd", f"{py} {t}/agent.py {{src}}", "--max-rounds", "3", "--out", out] + extra))

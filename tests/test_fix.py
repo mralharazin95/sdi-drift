@@ -136,7 +136,7 @@ class FixTests(unittest.TestCase):
         rc, res, pb = self.run_sec("good")
         self.assertEqual(rc, 0, res); self.assertTrue(res["test_backed"])
         txt = open(pb).read()
-        self.assertIn("test-backed", txt); self.assertIn("Reviewer checklist", txt); self.assertIn("CWE-798", txt)
+        self.assertIn("mutation-checked", txt); self.assertIn("Reviewer checklist", txt); self.assertIn("CWE-798", txt)
         self.assertIn("does not prove", txt); self.assertNotIn("hunter2", txt)
 
     def test_security_test_rejects_hidden_secret_that_fools_scanner(self):

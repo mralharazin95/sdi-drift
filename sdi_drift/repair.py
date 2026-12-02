@@ -17,11 +17,13 @@ import shlex
 import subprocess
 import tempfile
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set
 
 from .core import Weights, noise, score
 from .sarif import Finding, Provenance, Snapshot, load_sarif
+from . import sandbox as sbx
 
 SECRET_CWES = {"CWE-798", "CWE-259", "CWE-321", "CWE-312", "CWE-522", "CWE-256"}
 
@@ -51,10 +53,13 @@ def git(args: List[str], cwd: str, check: bool = True) -> str:
     return r.stdout
 
 
-def run_argv(cmd: str, repl: Dict[str, str], cwd: str, timeout: int, pass_env: List[str]):
+def run_argv(cmd: str, repl: Dict[str, str], cwd: str, timeout: int, pass_env: List[str], sb: Optional["sbx.Sandbox"] = None):
     argv = shlex.split(cmd)
+    boxed = sb is not None and sb.effective == "docker"
     for k, v in repl.items():
-        argv = [a.replace("{" + k + "}", v) for a in argv]
+        argv = [a.replace("{" + k + "}", "/work" if (boxed and k == "src") else v) for a in argv]
+    if boxed:
+        argv = sb.wrap(argv, cwd)
     env = {k: os.environ[k] for k in SAFE_ENV + tuple(pass_env) if k in os.environ}
     try:
         p = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env)
@@ -243,6 +248,16 @@ class FixConfig:
     clean_verify: bool = True
     security_tests: List[str] = field(default_factory=list)
     security_test_files: List[str] = field(default_factory=list)
+    sandbox: str = "auto"  # off | auto | docker (docker fails closed when Docker is unusable)
+    sandbox_image: str = "python:3.12-slim"
+    also_scan_cmds: List[str] = field(default_factory=list)  # extra scanners that must agree (SARIF, same {src}/{out} contract)
+    revert_check: bool = True
+
+
+def _extra_targets(base: Snapshot, targets: Dict[str, Finding]) -> Set[str]:
+    files = {t.uri for t in targets.values()}
+    cwes = {t.cwe for t in targets.values()}
+    return {i for i, f in base.findings.items() if f.uri in files and (f.cwe in cwes or f.cwe == "_UNKNOWN_")}
 
 
 def fix(cfg: FixConfig) -> dict:
@@ -256,9 +271,15 @@ def fix(cfg: FixConfig) -> dict:
     os.makedirs(out_dir, exist_ok=True)
     ledger = Ledger(os.path.join(out_dir, "ledger.jsonl"))
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    branch = f"sdi-drift/fix-{stamp}"
+    branch = f"sdi-drift/fix-{stamp}-{uuid.uuid4().hex[:6]}"
+    stale = os.path.join(out_dir, "fix-report.json")
+    if os.path.exists(stale):
+        os.remove(stale)  # never leave a previous run's report behind to be misread as this run's
     protect = DEFAULT_PROTECT + cfg.protect + cfg.security_test_files
-    result = {"branch": branch, "base": head, "rounds": [], "accepted_rounds": 0}
+    sb = sbx.resolve(cfg.sandbox, cfg.sandbox_image)
+    result = {"branch": branch, "base": head, "rounds": [], "accepted_rounds": 0,
+              "sandbox": {"requested": sb.requested, "effective": sb.effective, "label": sb.label(), "reason": sb.reason}}
+    ledger.add({"event": "sandbox", "requested": sb.requested, "effective": sb.effective, "reason": sb.reason})
 
     with tempfile.TemporaryDirectory() as tmp:
         wt = os.path.join(tmp, "wt")
@@ -268,6 +289,12 @@ def fix(cfg: FixConfig) -> dict:
             base_scan = scan(cfg.scan_cmd, wt, os.path.join(tmp, "base.sarif"), cfg.timeout, cfg.pass_env, head[:10], cfg.config_files)
             if not base_scan.provenance.executed_ok:
                 raise RuntimeError("baseline scan failed; cannot establish evidence")
+            extra_base: Dict[str, Snapshot] = {}
+            for n, c in enumerate(cfg.also_scan_cmds):
+                s = scan(c, wt, os.path.join(tmp, f"xbase{n}.sarif"), cfg.timeout, cfg.pass_env, f"xbase{n}", cfg.config_files)
+                if not s.provenance.executed_ok:
+                    raise RuntimeError(f"baseline scan with an --also-scan command failed (fail closed): {c}")
+                extra_base[c] = s
             if cfg.noise_check:
                 again = scan(cfg.scan_cmd, wt, os.path.join(tmp, "base2.sarif"), cfg.timeout, cfg.pass_env, head[:10], cfg.config_files)
                 nz = noise(base_scan, again)
@@ -296,24 +323,27 @@ def fix(cfg: FixConfig) -> dict:
                 ledger.add({"event": "no_targets", "head": head})
                 return _finish(result, ledger, out_dir, base_scan, base_scan, w)
 
-            rc, log = run_argv(cfg.test_cmd, {"src": wt}, wt, cfg.timeout, cfg.pass_env)
+            rc, log = run_argv(cfg.test_cmd, {"src": wt}, wt, cfg.timeout, cfg.pass_env, sb=sb)
             if rc != 0:
                 raise RuntimeError("tests already fail on the baseline; refusing to repair on a red baseline")
             git(["clean", "-fdq"], wt)  # drop build/cache files the baseline test run created
             # Optional test-first gate: each security test must FAIL on the baseline, or it shows nothing about the vulnerability.
             for tcmd in cfg.security_tests:
-                rcs, _ = run_argv(tcmd, {"src": wt}, wt, cfg.timeout, cfg.pass_env)
+                rcs, _ = run_argv(tcmd, {"src": wt}, wt, cfg.timeout, cfg.pass_env, sb=sb)
                 if rcs == 0:
                     raise RuntimeError(f"security test passes on the baseline, so it does not show the vulnerability: {tcmd}")
             git(["clean", "-fdq"], wt)
             result["test_backed"] = bool(cfg.security_tests)
             result["security_tests"] = list(cfg.security_tests)
+            extra_targets = {c: _extra_targets(s, targets) for c, s in extra_base.items()}
+            result["differential_scanners"] = [f"{s.provenance.tool} {s.provenance.version}" for s in extra_base.values()]
             result["targets"] = [{"rule": f.rule_id, "cwe": f.cwe, "severity": f.severity, "file": f.uri, "line": f.line, "id": f.fingerprint}
                                  for f in sorted(targets.values(), key=lambda x: (x.uri, x.line, x.rule_id))]
             if cfg.security_tests:
                 ledger.add({"event": "security_tests_baseline", "tests": list(cfg.security_tests), "all_fail_on_baseline": True})
 
             cur_base, rejections, induced = base_scan, [], 0.0
+            mutation_checked_any = False
             for rnd in range(1, cfg.max_rounds + 1):
                 if not targets:
                     break
@@ -333,15 +363,34 @@ def fix(cfg: FixConfig) -> dict:
                 diff_lines = sum(a + d for a, d in _numstat(wt).values())
                 new_scan = scan(cfg.scan_cmd, wt, os.path.join(tmp, f"r{rnd}.sarif"), cfg.timeout, cfg.pass_env, f"round{rnd}", cfg.config_files)
                 fails += scan_gates(cur_base, new_scan, set(targets))
+                # Differential gate: every --also-scan scanner must agree the targeted findings are gone and nothing new appeared.
+                for n, c in enumerate(cfg.also_scan_cmds):
+                    xs = scan(c, wt, os.path.join(tmp, f"r{rnd}x{n}.sarif"), cfg.timeout, cfg.pass_env, f"r{rnd}x{n}", cfg.config_files)
+                    if not xs.provenance.executed_ok:
+                        fails.append(f"second-opinion re-scan failed: {c}")
+                        continue
+                    new_x = set(xs.findings) - set(extra_base[c].findings)
+                    if new_x:
+                        fails.append(f"{len(new_x)} new finding(s) under the second scanner ({xs.provenance.tool})")
+                    still_x = extra_targets[c] & set(xs.findings)
+                    if still_x:
+                        fails.append(f"{len(still_x)} targeted finding(s) still present under the second scanner ({xs.provenance.tool})")
+                mutation_ok = None
                 if not any("changed git history" in x for x in fails):
                     git(["add", "-A"], wt)  # stage the patch so the post-test clean only removes test byproducts
-                    rct, _ = run_argv(cfg.test_cmd, {"src": wt}, wt, cfg.timeout, cfg.pass_env)
+                    rct, _ = run_argv(cfg.test_cmd, {"src": wt}, wt, cfg.timeout, cfg.pass_env, sb=sb)
                     if rct != 0:
                         fails.append("tests fail after the patch")
                     for tcmd in cfg.security_tests:
-                        rcs, _ = run_argv(tcmd, {"src": wt}, wt, cfg.timeout, cfg.pass_env)
+                        rcs, _ = run_argv(tcmd, {"src": wt}, wt, cfg.timeout, cfg.pass_env, sb=sb)
                         if rcs != 0:
                             fails.append("security test still fails after the patch: " + tcmd)
+                    if not fails and cfg.revert_check and cfg.security_tests:
+                        # Mutation check: with the patch reverted, every frozen security test must fail again,
+                        # or the test does not actually detect the vulnerability.
+                        mut = _mutation_check(wt, cfg, sb)
+                        fails += mut
+                        mutation_ok = not mut
                 git(["clean", "-fdq"], wt)
                 committed, clean_ok = False, None
                 if not fails and cfg.clean_verify:
@@ -349,7 +398,7 @@ def fix(cfg: FixConfig) -> dict:
                     git(["-c", "user.name=sdi-drift", "-c", "user.email=sdi-drift@localhost", "commit", "-qm",
                          f"sdi-drift: round {rnd}"], wt)
                     committed = True
-                    vf = _verify_fresh(repo, wt, cfg, tmp, rnd, cur_base, set(targets))
+                    vf = _verify_fresh(repo, wt, cfg, tmp, rnd, cur_base, set(targets), sb=sb)
                     clean_ok = not vf
                     if vf:
                         fails += ["fresh-checkout verification: " + x for x in vf]
@@ -364,11 +413,15 @@ def fix(cfg: FixConfig) -> dict:
                     "scan_sha256": sha(json.dumps(sorted(new_scan.findings))), "agent_cmd": cfg.agent_cmd,
                     "targets_before": len(targets), "targets_after": len(set(targets) & set(new_scan.findings)),
                     "score_after": round(score(new_scan, w), 4), "security_tests": len(cfg.security_tests),
+                    "sandbox": sb.label(), "mutation_check": mutation_ok, "differential_scanners": len(extra_base),
                 })
                 result["rounds"].append({"round": rnd, "verdict": verdict, "gate_failures": fails,
                                          "diff_lines": diff_lines, "score_after": round(score(new_scan, w), 4),
-                                         "diff": diff[:20000], "hash": entry["hash"], "clean_checkout": clean_ok})
+                                         "diff": diff[:20000], "hash": entry["hash"], "clean_checkout": clean_ok,
+                                         "mutation_check": mutation_ok})
                 if not fails:
+                    if mutation_ok:
+                        mutation_checked_any = True
                     if not committed:
                         git(["add", "-A"], wt)
                         git(["-c", "user.name=sdi-drift", "-c", "user.email=sdi-drift@localhost", "commit", "-qm",
@@ -385,6 +438,8 @@ def fix(cfg: FixConfig) -> dict:
                     git(["clean", "-fdq"], wt)
             result["repair_induced_drift"] = round(induced, 4)
             result["remaining_targets"] = len(targets)
+            result["evidence_label"] = ("mutation-checked" if mutation_checked_any else
+                                        "test-backed" if result["test_backed"] else "scanner-only")
             result["verdict"] = ("all targeted findings absent under the scanner above, tests passing; human review required"
                                  if not targets else f"NOT FIXED: {len(targets)} targeted finding(s) remain; human action required")
             return _finish(result, ledger, out_dir, base_scan, cur_base, w)
@@ -392,7 +447,7 @@ def fix(cfg: FixConfig) -> dict:
             git(["worktree", "remove", "--force", wt], repo, check=False)
 
 
-def _verify_fresh(repo: str, wt: str, cfg: "FixConfig", tmp: str, rnd: int, base: Snapshot, targets: Set[str]) -> List[str]:
+def _verify_fresh(repo: str, wt: str, cfg: "FixConfig", tmp: str, rnd: int, base: Snapshot, targets: Set[str], sb=None) -> List[str]:
     """Re-run scan and tests on a clean checkout of the patched commit, so untracked or ignored files in the agent's worktree cannot matter."""
     sha_ = git(["rev-parse", "HEAD"], wt).strip()
     vdir = os.path.join(tmp, f"verify{rnd}")
@@ -400,16 +455,53 @@ def _verify_fresh(repo: str, wt: str, cfg: "FixConfig", tmp: str, rnd: int, base
     try:
         snap = scan(cfg.scan_cmd, vdir, os.path.join(tmp, f"v{rnd}.sarif"), cfg.timeout, cfg.pass_env, f"verify{rnd}", cfg.config_files)
         fails = scan_gates(base, snap, targets)
-        rc, _ = run_argv(cfg.test_cmd, {"src": vdir}, vdir, cfg.timeout, cfg.pass_env)
+        rc, _ = run_argv(cfg.test_cmd, {"src": vdir}, vdir, cfg.timeout, cfg.pass_env, sb=sb)
         if rc != 0:
             fails.append("tests fail in a clean checkout")
         for tcmd in cfg.security_tests:
-            rcs, _ = run_argv(tcmd, {"src": vdir}, vdir, cfg.timeout, cfg.pass_env)
+            rcs, _ = run_argv(tcmd, {"src": vdir}, vdir, cfg.timeout, cfg.pass_env, sb=sb)
             if rcs != 0:
                 fails.append("security test fails in a clean checkout: " + tcmd)
         return fails
     finally:
         git(["worktree", "remove", "--force", vdir], repo, check=False)
+
+
+def _mutation_check(wt: str, cfg: "FixConfig", sb=None) -> List[str]:
+    """Revert everything the patch touched and require each frozen security test to fail again.
+
+    A security test that still passes with the fix reverted does not detect the vulnerability, so
+    a 'test-backed' label resting on it would be theatre. The original patch is restored afterwards.
+    """
+    import shutil
+    tracked = [p for p in git(["diff", "--name-only", "HEAD"], wt).splitlines() if p]
+    untracked = [p for p in git(["ls-files", "--others", "--exclude-standard"], wt).splitlines() if p]
+    stash = tempfile.mkdtemp(prefix="sdi-mut-")
+    try:
+        for kind, paths in (("t", tracked), ("u", untracked)):
+            for p in paths:
+                dst = os.path.join(stash, kind, p)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.move(os.path.join(wt, p), dst)
+        if tracked:
+            git(["checkout", "HEAD", "--"] + tracked, wt)
+        fails = []
+        for tcmd in cfg.security_tests:
+            rc, _ = run_argv(tcmd, {"src": wt}, wt, cfg.timeout, cfg.pass_env, sb=sb)
+            if rc == 0:
+                fails.append("mutation check: security test still passes with the fix reverted, so it does not detect the vulnerability: " + tcmd)
+        return fails
+    finally:
+        for kind in ("t", "u"):
+            base = os.path.join(stash, kind)
+            for root, _, files in os.walk(base):
+                for fn in files:
+                    srcf = os.path.join(root, fn)
+                    rel = os.path.relpath(srcf, base)
+                    dst = os.path.join(wt, rel)
+                    os.makedirs(os.path.dirname(dst) or wt, exist_ok=True)
+                    shutil.move(srcf, dst)
+        shutil.rmtree(stash, ignore_errors=True)
 
 
 def _finish(result, ledger, out_dir, before: Snapshot, after: Snapshot, w: Weights) -> dict:
@@ -428,15 +520,24 @@ def pr_body(res: dict) -> str:
     acc = [r for r in rounds if r["verdict"] == "accepted"]
     tb = res.get("test_backed")
     remaining = res.get("remaining_targets", 0)
+    label = res.get("evidence_label") or ("test-backed" if tb else "scanner-only")
+    sbx_info = res.get("sandbox") or {}
+    diff_scanners = res.get("differential_scanners") or []
     out = ["# Security fix proposal (needs human review)", "",
            f"**Status:** {res.get('verdict', '')}", "",
            f"- Branch: `{res.get('branch', '')}` (base `{str(res.get('base', ''))[:10]}`). Nothing was merged or pushed.",
            f"- Scanner: {res.get('scanner', 'n/a')}",
            f"- Score before/after: {res.get('score_before', 'n/a')} -> {res.get('score_after', 'n/a')} (heuristic weights, not a risk rating)",
            f"- Rounds accepted: {len(acc)} of {len(rounds)}; repair-induced drift: {res.get('repair_induced_drift', 0)}",
-           f"- Evidence level: **{'test-backed' if tb else 'scanner-only'}**" +
-           (": security test(s) failed on the baseline and pass after the patch." if tb else ": no security test was supplied, so only the scanner and the project tests back this."), "",
-           "## Findings targeted", "", "| CWE | Rule | Location | Severity | Result |", "|---|---|---|---|---|"]
+           f"- Test commands ran: **{sbx_info.get('label', 'unsandboxed')}**" +
+           (f" (requested `{sbx_info.get('requested')}`: {sbx_info.get('reason')})" if sbx_info.get('reason') else "."),
+           f"- Evidence level: **{label}**" +
+           (": security test(s) failed on the baseline, pass after the patch, and fail again when the patch is reverted (mutation check)." if label == "mutation-checked"
+            else ": security test(s) failed on the baseline and pass after the patch." if tb
+            else ": no security test was supplied, so only the scanner and the project tests back this."), ""]
+    if diff_scanners:
+        out += [f"- Second-opinion scanners (differential gate): {', '.join(diff_scanners)}. The patch had to clear the findings under every one.", ""]
+    out += ["## Findings targeted", "", "| CWE | Rule | Location | Severity | Result |", "|---|---|---|---|---|"]
     gone = remaining == 0
     for t in res.get("targets", []):
         out.append(f"| {t['cwe']} | {t['rule']} | {t['file']}:{t['line']} | {t['severity']} | {'absent under scanner' if gone else 'see rounds'} |")
@@ -445,12 +546,15 @@ def pr_body(res: dict) -> str:
     out += ["", "## Evidence per round", ""]
     for r in rounds:
         cc = {True: "passed", False: "failed", None: "not run"}[r.get("clean_checkout")]
-        out.append(f"- Round {r['round']}: **{r['verdict']}**, {r['diff_lines']} changed lines, score after {r['score_after']}, clean-checkout re-verification {cc}, ledger hash `{r['hash'][:12]}`." +
+        mc = {True: "passed", False: "FAILED", None: "not run"}[r.get("mutation_check")]
+        out.append(f"- Round {r['round']}: **{r['verdict']}**, {r['diff_lines']} changed lines, score after {r['score_after']}, clean-checkout re-verification {cc}, mutation check {mc}, ledger hash `{r['hash'][:12]}`." +
                    (" Gate failures: " + "; ".join(r["gate_failures"]) if r["gate_failures"] else ""))
     out += ["", "## Gates applied", "",
             "Only files named in the brief changed; size under the line cap; no test, CI or scanner-config edits; no suppression comments; no suspicious deletions; no symlink or mode change; agent did not commit; "
             "re-scan with the same scanner, version, ruleset and config, coverage not reduced; targeted findings absent and no new findings; project tests pass; fresh-checkout re-verification." +
-            (" Security tests: " + ", ".join(f"`{c}`" for c in res.get("security_tests", [])) + "." if tb else ""), "",
+            (" Second-opinion scanners: " + ", ".join(diff_scanners) + "." if diff_scanners else "") +
+            (" Security tests: " + ", ".join(f"`{c}`" for c in res.get("security_tests", [])) + "." if tb else "") +
+            (" Mutation check: with the patch reverted, every security test fails again." if label == "mutation-checked" else ""), "",
             "## Not checked / residual risk", "",
             "- Absent under the scanner means this scanner no longer reports it. It does not prove the vulnerability is gone or that the code is secure.",
             "- Exploitability was not tested" + ("" if tb else ", and no security test backs these fixes") + ".",

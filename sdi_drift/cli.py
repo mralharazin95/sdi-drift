@@ -142,6 +142,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     f.add_argument("--no-clean-verify", action="store_true", help="skip re-verifying accepted patches in a fresh checkout (not recommended)")
     f.add_argument("--security-test-cmd", action="append", default=[], help="optional test-first gate (repeatable): must FAIL on the baseline and PASS after the patch; keep it out of --test-cmd")
     f.add_argument("--security-test-file", action="append", default=[], help="glob of the security test files (protected from agent edits)")
+    f.add_argument("--sandbox", choices=["off", "auto", "docker"], default="auto",
+                   help="run the test commands in a Docker container: 'auto' (default) uses Docker when usable and says so, otherwise runs unsandboxed and labels the evidence; only 'docker' fails closed when Docker is missing; 'off' never uses it. Commands must be runnable inside the image (paths, interpreter names)")
+    f.add_argument("--sandbox-image", default="python:3.12-slim", help="container image for the sandbox")
+    f.add_argument("--also-scan", action="append", default=[], help="second-opinion scanner command (repeatable, same {src}/{out} contract): the patch must clear the targeted findings under every scanner (differential gate)")
+    f.add_argument("--no-revert-check", action="store_true", help="skip the mutation check (revert the patch; every security test must fail again)")
     f.add_argument("--pr-body", help="write a Markdown review bundle (evidence, residual risks, checklist) to this path; the tool never opens a PR")
     sc = sub.add_parser("scan", help="run the installed scanners (Semgrep, Bandit, gitleaks, OSV-Scanner, pip-audit, npm audit) and merge into findings.json")
     sc.add_argument("src", nargs="?", default=".")
@@ -184,6 +189,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                             protect=a.protect + a.config_file, allow=a.allow, pass_env=a.pass_env,
                             config_files=a.config_file, noise_check=not a.no_noise_check, clean_verify=not a.no_clean_verify,
                             security_tests=a.security_test_cmd, security_test_files=a.security_test_file,
+                            sandbox=a.sandbox, sandbox_image=a.sandbox_image, also_scan_cmds=a.also_scan,
+                            revert_check=not a.no_revert_check,
                             weights=Weights.from_json(a.weights) if a.weights else None)
             res = run_fix(cfg)
         except (RuntimeError, ValueError, OSError, subprocess.CalledProcessError) as e:
