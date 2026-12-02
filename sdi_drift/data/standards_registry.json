@@ -1,0 +1,152 @@
+{
+ "schema": "sdi-standards-registry/1",
+ "retrieved": "2026-12-02",
+ "note": "Versions below were read from the official sources on the retrieved date. 'used_in_code' says what this package actually maps today; a listed standard is not a claim of support or compliance.",
+ "standards": [
+  {
+   "id": "owasp-top10",
+   "name": "OWASP Top 10",
+   "version": "2025",
+   "official_url": "https://owasp.org/projects/top-ten",
+   "source_data_url": "https://github.com/OWASP/Top10/tree/master/2025/docs/en",
+   "kind": "risk categories",
+   "used_in_code": "CWE tagging (data/owasp2025.json), added in Stage 4",
+   "license": "CC BY-SA 4.0 (verify upstream before redistributing text; this package stores only category names and CWE ids)",
+   "mapping_method": "OWASP's own 'List of Mapped CWEs' per category",
+   "limitations": "Category tags classify weaknesses. They do not assess compliance. 2021 mapping is kept for backward compatibility (data/owasp2021.json)."
+  },
+  {
+   "id": "owasp-top10",
+   "name": "OWASP Top 10",
+   "version": "2021",
+   "official_url": "https://owasp.org/Top10/",
+   "source_data_url": "https://github.com/OWASP/Top10/tree/master/2021/docs/en",
+   "kind": "risk categories",
+   "used_in_code": "CWE tagging (data/owasp2021.json); superseded by 2025, kept for continuity of existing reports",
+   "license": "see above",
+   "mapping_method": "OWASP's own CWE lists",
+   "limitations": "Superseded edition."
+  },
+  {
+   "id": "owasp-asvs",
+   "name": "OWASP Application Security Verification Standard",
+   "version": "5.0.0 (current, published 2025-05-30); 4.0.3 is what the code maps",
+   "official_url": "https://asvs.owasp.org/",
+   "kind": "security requirements",
+   "used_in_code": "asvs.py reports coverage against 4.0.3 requirement data only. ASVS 5.0.0 requirement IDs are NOT mapped yet.",
+   "license": "CC BY-SA 4.0 (verify upstream)",
+   "mapping_method": "requirement-level status from assessments with evidence; no scanner-rule inference",
+   "limitations": "Migration to 5.0.0 is open work. Chapter and requirement numbering changed between 4.x and 5.0."
+  },
+  {
+   "id": "owasp-api-top10",
+   "name": "OWASP API Security Top 10",
+   "version": "2023",
+   "official_url": "https://owasp.org/projects/api-security-project",
+   "kind": "risk categories",
+   "used_in_code": "not mapped; playbooks reference the API domain only",
+   "license": "CC BY-SA 4.0 (verify upstream)",
+   "mapping_method": "none yet",
+   "limitations": "No CWE or requirement mapping is shipped. Seen as still the current edition on 2026-12-02 via owasp.org and a third-party summary."
+  },
+  {
+   "id": "owasp-wstg",
+   "name": "OWASP Web Security Testing Guide",
+   "version": "4.2 (release listed on wstg.owasp.org, 2020-12-03)",
+   "official_url": "https://wstg.owasp.org/v4.2/",
+   "kind": "testing guide",
+   "used_in_code": "not mapped",
+   "license": "CC BY-SA 4.0 (verify upstream)",
+   "mapping_method": "none yet",
+   "limitations": "A newer stable release may exist; only the downloads page was checked."
+  },
+  {
+   "id": "owasp-llm-top10",
+   "name": "OWASP Top 10 for LLM Applications",
+   "version": "2025",
+   "official_url": "https://genai.owasp.org/llm-top-10/",
+   "kind": "risk categories",
+   "used_in_code": "not mapped; the llm-app and agent-tools playbooks are informed by the topic but make no mapping claim",
+   "license": "CC BY-SA 4.0 (verify upstream)",
+   "mapping_method": "none yet",
+   "limitations": "No tagging implemented."
+  },
+  {
+   "id": "owasp-masvs",
+   "name": "OWASP MASVS",
+   "version": "2.1.0 (2024-01-18)",
+   "official_url": "https://mas.owasp.org/MASVS/",
+   "kind": "security requirements (mobile)",
+   "used_in_code": "not mapped",
+   "license": "CC BY-SA 4.0 (verify upstream)",
+   "mapping_method": "none yet",
+   "limitations": "Applies only to mobile targets."
+  },
+  {
+   "id": "cwe",
+   "name": "MITRE CWE",
+   "version": "CWE Top 25 2025",
+   "official_url": "https://cwe.mitre.org/top25/archive/2025/2025_cwe_top25.html",
+   "kind": "weakness classification",
+   "used_in_code": "data/cwe_top25_2025.json membership flag",
+   "license": "MITRE CWE terms of use (https://cwe.mitre.org/about/termsofuse.html)",
+   "mapping_method": "membership in the published list",
+   "limitations": "A CWE mapping does not establish OWASP or ASVS compliance."
+  },
+  {
+   "id": "cvss",
+   "name": "CVSS",
+   "version": "4.0 (specification document v1.2 observed)",
+   "official_url": "https://www.first.org/cvss/v4.0/specification-document",
+   "kind": "severity scoring",
+   "used_in_code": "not computed. Findings carry a qualitative severity only; no CVSS score is calculated or claimed.",
+   "license": "FIRST terms (see site)",
+   "mapping_method": "none",
+   "limitations": "Severity here is a scanner or reviewer label, not a CVSS base score."
+  },
+  {
+   "id": "nist-ssdf",
+   "name": "NIST SP 800-218 Secure Software Development Framework",
+   "version": "1.1 (final); Rev.1 v1.2 initial public draft published 2025-12-17",
+   "official_url": "https://csrc.nist.gov/pubs/sp/800/218/r1/ipd",
+   "kind": "process framework",
+   "used_in_code": "not mapped",
+   "license": "US government work",
+   "mapping_method": "none yet",
+   "limitations": "Rev.1 was a draft when checked; its final status was not checked."
+  },
+  {
+   "id": "nist-ai-rmf",
+   "name": "NIST AI Risk Management Framework",
+   "version": "1.0 (NIST AI 100-1, 2023-01-26); an update was in progress per airc.nist.gov",
+   "official_url": "https://www.nist.gov/publications/artificial-intelligence-risk-management-framework-ai-rmf-10",
+   "kind": "risk framework",
+   "used_in_code": "not mapped",
+   "license": "US government work",
+   "mapping_method": "none yet",
+   "limitations": "Not a vulnerability catalogue; no mapping is shipped."
+  },
+  {
+   "id": "sarif",
+   "name": "SARIF (OASIS)",
+   "version": "2.1.0 (OASIS Standard 2020-03-27; errata 01 2023-08-28)",
+   "official_url": "https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.pdf",
+   "kind": "interchange format",
+   "used_in_code": "import (sarif.py) and export (sarif_export.py)",
+   "license": "OASIS IPR",
+   "mapping_method": "findings to results; failed or missing tools to invocations with executionSuccessful false",
+   "limitations": "Export carries SDI verdicts as result properties; consumers that ignore properties may show needs_validation findings like confirmed ones."
+  },
+  {
+   "id": "slsa",
+   "name": "SLSA",
+   "version": "v1.0 page observed; newer versions may exist and were not checked",
+   "official_url": "https://slsa.dev/spec/v1.0/levels",
+   "kind": "supply chain levels",
+   "used_in_code": "not mapped; supply-chain playbook is independent",
+   "license": "Community Specification License (see site)",
+   "mapping_method": "none",
+   "limitations": "No SLSA level is assessed."
+  }
+ ]
+}

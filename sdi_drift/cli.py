@@ -189,6 +189,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     lv.add_argument("ledger")
     lv.add_argument("--repo", help="check reviewed paths exist inside this repo")
     lv.add_argument("--architecture", help="architecture.json: also report source paths no unit examined")
+    se = sub.add_parser("sarif-export", help="export a findings.json as SARIF 2.1.0 (failed or missing tools are recorded as unsuccessful invocations, never as zero findings)")
+    se.add_argument("findings")
+    se.add_argument("--out", default="sdi-drift.sarif")
+    st = sub.add_parser("standards", help="print the versioned standards registry (official URL, version, retrieval date, what the code maps)")
+    ac = sub.add_parser("assess-check", help="validate a requirement assessment (sdi-assessment/1); no compliance percentages, scanner or CWE tags never count as passed")
+    ac.add_argument("assessment")
     ap_ = sub.add_parser("audit-plan", help="plan an audit run: select playbooks from the architecture, apply the profile and budget gate. Plans only; launches no agents")
     ap_.add_argument("--repo", default=".")
     ap_.add_argument("--profile", default="standard", choices=["quick", "standard", "deep"])
@@ -315,6 +321,34 @@ def main(argv: Optional[List[str]] = None) -> int:
                 cr = AU.critic(led, json.load(fh))
             print(f"critic: {cr['unexamined_count']} source path(s) not examined, {len(cr['duplicate_units'])} duplicate unit group(s), {len(cr['thin_covered_claims'])} thin covered claim(s)")
         print(summ["note"])
+        return 0
+    if a.mode == "sarif-export":
+        from .sarif_export import to_sarif
+        with open(a.findings, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        errs = validate(doc)
+        if errs:
+            print("invalid findings document:\n  " + "\n  ".join(errs[:20]), file=sys.stderr)
+            return 2
+        with open(a.out, "w", encoding="utf-8") as fh:
+            json.dump(to_sarif(doc), fh, indent=2)
+        print(f"wrote {a.out} (SARIF 2.1.0)")
+        return 0
+    if a.mode == "standards":
+        from . import standards as SD
+        for x in SD.registry()["standards"]:
+            print(f"{x['name']} {x['version']}\n  {x['official_url']}\n  in code: {x['used_in_code']}")
+        print("retrieved " + SD.registry()["retrieved"])
+        return 0
+    if a.mode == "assess-check":
+        from . import assessment as AS
+        with open(a.assessment, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        errs = AS.validate_assessment(doc)
+        if errs:
+            print("invalid assessment:\n  " + "\n  ".join(errs[:30]), file=sys.stderr)
+            return 2
+        print(json.dumps(AS.summarize(doc)))
         return 0
     if a.mode == "audit-plan":
         from . import audit as AU

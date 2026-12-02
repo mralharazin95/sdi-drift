@@ -1,0 +1,4 @@
+{"SchemaVersion":2,"Results":[
+ {"Target":"requirements.txt","Class":"lang-pkgs","Vulnerabilities":[{"VulnerabilityID":"CVE-0000-0001","PkgName":"Examplelib","InstalledVersion":"1.0","FixedVersion":"1.1","Severity":"HIGH","Title":"synthetic","CweIDs":["CWE-79"]},
+   {"VulnerabilityID":"CVE-0000-0002","PkgName":"otherlib","InstalledVersion":"2.0","Severity":"LOW","Title":"synthetic no cwe"}]},
+ {"Target":"Dockerfile","Class":"config","Misconfigurations":[{"ID":"DS002","Title":"Image user should not be root","Severity":"HIGH","CauseMetadata":{"StartLine":9}}]}]}

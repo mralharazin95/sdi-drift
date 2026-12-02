@@ -17,7 +17,7 @@ from dataclasses import dataclass, field, asdict
 from typing import Dict, List, Optional
 
 SCHEMA = "sdi-findings/1"
-CATEGORIES = ("sast", "secrets", "dependencies", "manual")
+CATEGORIES = ("sast", "secrets", "dependencies", "manual", "iac")
 # Categories an automated scan is expected to cover; "manual" is covered by review (the ASVS report
 # shows it as needing human review), so its absence is not a scanner gap.
 SCAN_CATEGORIES = ("sast", "secrets", "dependencies")
@@ -74,6 +74,7 @@ class NFinding:
     verdict: str = "needs_validation"
     corroborated_by: List[str] = field(default_factory=list)
     owasp_top10_2021: List[str] = field(default_factory=list)
+    owasp_top10_2025: List[str] = field(default_factory=list)
     cwe_top25_2025: bool = False
     evidence: Dict[str, object] = field(default_factory=dict)
     triage_reason: str = ""

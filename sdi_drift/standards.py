@@ -43,6 +43,26 @@ def owasp_categories(cwe: str) -> List[str]:
     return list(_owasp_index().get(n, [])) if n is not None else []
 
 
+@lru_cache(maxsize=None)
+def _owasp2025_index() -> Dict[int, List[str]]:
+    idx: Dict[int, List[str]] = {}
+    for cat, v in load_data("owasp2025.json")["categories"].items():
+        for n in v["cwes"]:
+            idx.setdefault(n, []).append(cat)
+    return idx
+
+
+def owasp_categories_2025(cwe: str) -> List[str]:
+    """OWASP Top 10:2025 categories (A01..A10) that list this CWE, per OWASP's own mapping. A tag is not a compliance claim."""
+    n = cwe_number(cwe)
+    return list(_owasp2025_index().get(n, [])) if n is not None else []
+
+
+def registry() -> dict:
+    """Versioned standards registry with official URLs, retrieval date, mapping method and limitations."""
+    return load_data("standards_registry.json")
+
+
 def owasp_name(cat: str) -> str:
     return load_data("owasp2021.json")["categories"][cat]["name"]
 
@@ -53,4 +73,4 @@ def in_cwe_top25(cwe: str) -> bool:
 
 
 def tag(cwe: str) -> dict:
-    return {"owasp_top10_2021": owasp_categories(cwe), "cwe_top25_2025": in_cwe_top25(cwe)}
+    return {"owasp_top10_2021": owasp_categories(cwe), "owasp_top10_2025": owasp_categories_2025(cwe), "cwe_top25_2025": in_cwe_top25(cwe)}
