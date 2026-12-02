@@ -196,6 +196,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap_.add_argument("--out", default="sdi-drift-out")
     v = sub.add_parser("validate", help="check a findings.json against the sdi-findings/1 schema")
     v.add_argument("file")
+    for _p in (v, ):
+        _p.add_argument("--evidence-dir", help="trusted evidence store: every `confirmed` finding is re-verified against it (otherwise unverifiable confirmed findings make validation fail)")
+        _p.add_argument("--run-id"); _p.add_argument("--repo", default="."); _p.add_argument("--key-file"); _p.add_argument("--strict", action="store_true")
     rf = sub.add_parser("eval-realfix", help="scan the files touched by real CVE fix commits (OSV sample) at the vulnerable and fixed revisions")
     rf.add_argument("--candidates", required=True, help="JSON list from the OSV bulk export (id, repo, fix, cwes)")
     rf.add_argument("--n", type=int, default=20, help="sample size")
@@ -207,6 +210,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     rf.add_argument("--export-date", default="unknown", help="date of the OSV bulk export, for the report header")
     mg = sub.add_parser("merge", help="merge findings documents (for example scanner output plus a manual-audit document) into one; recomputes corroboration, metrics, coverage gaps and the ASVS coverage status")
     mg.add_argument("files", nargs="+", help="findings.json files (at least two)")
+    mg.add_argument("--evidence-dir"); mg.add_argument("--run-id"); mg.add_argument("--repo", default="."); mg.add_argument("--key-file"); mg.add_argument("--strict", action="store_true")
     mg.add_argument("--out", default="sdi-drift-out", help="directory for merged findings.json, REPORT.md and asvs-coverage.json")
     r = sub.add_parser("run", help="compare SARIF files (or findings.json from `scan`) given in iteration order")
     r.add_argument("sarif", nargs="+", help="SARIF files, oldest first (at least two)")
@@ -326,10 +330,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0 if v.ok else 3
     if a.mode == "validate":
         try:
-            errs = validate_findings(json.load(open(a.file, encoding="utf-8")))
+            _doc = json.load(open(a.file, encoding="utf-8"))
+            errs = validate_findings(_doc)
         except (OSError, json.JSONDecodeError) as e:
             print(f"sdi-drift: error: {e}", file=sys.stderr)
             return 2
+        if not errs:
+            from .findings import enforce_evidence
+            from . import evidence as _E
+            _, rep = enforce_evidence(_doc, a.evidence_dir, a.repo, a.run_id, a.strict, _E.load_key(a.key_file))
+            for d in rep["downgraded"]:
+                errs.append(f"confirmed finding {d['id']} is not backed by verified evidence: " + "; ".join(d["reasons"])[:200])
         for e in errs:
             print("invalid:", e)
         print("valid" if not errs else f"{len(errs)} problem(s)")
@@ -361,7 +372,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         from .scan import write_outputs
         try:
             docs = [json.load(open(p, encoding="utf-8")) for p in a.files]
-            merged = merge_docs(docs)
+            from . import evidence as _E
+            merged = merge_docs(docs, {"store": a.evidence_dir, "repo": a.repo, "run_id": a.run_id, "strict": a.strict, "key": _E.load_key(a.key_file)})
             paths = write_outputs(merged, a.out)
         except (ValueError, OSError, RuntimeError, json.JSONDecodeError) as e:
             print(f"sdi-drift: error: {e}", file=sys.stderr)

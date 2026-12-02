@@ -241,7 +241,41 @@ def compute_metrics(findings: List[NFinding], tool_order: List[str]) -> dict:
     return metrics
 
 
-def merge_docs(docs: List[dict]) -> dict:
+def enforce_evidence(doc: dict, store=None, repo: str = ".", run_id=None, strict: bool = False, key=None):
+    """Security boundary for `confirmed`. `validate` only checks structure; this re-verifies every confirmed finding against the
+    trusted evidence store (recomputing hashes, binding to run, revision, finding id and replay). A confirmed finding that cannot be
+    verified here is downgraded to needs_validation with the reasons, never kept as confirmed. With no store configured, every
+    confirmed finding is downgraded (fail closed). Returns (new_doc, report) and does not mutate the input."""
+    import copy
+    out = copy.deepcopy(doc)
+    report = {"confirmed_in": 0, "verified": 0, "downgraded": []}
+    consumed: set = set()
+    for f in out.get("findings", []):
+        if f.get("verdict") != "confirmed":
+            continue
+        report["confirmed_in"] += 1
+        ev = f.setdefault("evidence", {})
+        reasons: List[str] = []
+        if not store or not run_id:
+            reasons.append("no trusted evidence store and run id were given at this boundary; self-reported status is never trusted")
+        else:
+            try:
+                from . import evidence as E
+                v = E.verify_evidence(ev.get("evidence_id", ""), store, repo, run_id, f.get("id", ""), strict=strict, key=key, consumed=consumed)
+                reasons = list(v.reasons)
+            except Exception as e:  # malformed record or unreadable store: controlled, fail closed
+                reasons = [f"evidence verification could not run ({type(e).__name__})"]
+        if reasons:
+            f["verdict"] = "needs_validation"
+            ev["evidence_status"] = "unverified"
+            ev["validation_note"] = "downgraded from confirmed at consumption boundary: " + "; ".join(reasons)[:500]
+            report["downgraded"].append({"id": f.get("id"), "reasons": reasons})
+        else:
+            report["verified"] += 1
+    return out, report
+
+
+def merge_docs(docs: List[dict], evidence: Optional[dict] = None) -> dict:
     """Merge findings documents (for example scanner output plus a manual-audit document) into one
     valid document: tools and findings concatenated (identical tool runs deduplicated), duplicates
     between tools re-corroborated, metrics and coverage gaps recomputed. Nothing is dropped."""
@@ -253,6 +287,8 @@ def merge_docs(docs: List[dict]) -> dict:
         errs = validate(d)
         if errs:
             raise ValueError("invalid input document: " + "; ".join(errs[:3]))
+    ev = evidence or {}
+    docs = [enforce_evidence(d, ev.get("store"), ev.get("repo", "."), ev.get("run_id"), ev.get("strict", False), ev.get("key"))[0] for d in docs]
     findings = [NFinding(**f) for d in docs for f in d["findings"]]
     corroborate(findings)
     tools: List[dict] = []
