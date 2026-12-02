@@ -229,6 +229,11 @@ def _main(argv: Optional[List[str]] = None) -> int:
     ar.add_argument("--agent-model", default="", help="label recorded in the run metadata")
     ar.add_argument("--validator-model", default="")
     ar.add_argument("--timeout", type=int, default=900)
+    ar.add_argument("--agent-image", help="run each agent in an OS-isolated container (read-only source mount, pinned image). Without it the agent runs on the HOST, which is not isolation")
+    ar.add_argument("--approved-image-digest", action="append", default=[], help="operator-approved agent image digest (repeatable); the image is never pulled")
+    ar.add_argument("--agent-network", default="none", help="docker network for the agent: 'none' or an INTERNAL network that only reaches your egress proxy")
+    ar.add_argument("--protect", action="append", default=[], help="host path the agent must never see (evidence store, key file); repeatable")
+    ar.add_argument("--key-file", help="evidence key: signs run-metadata.json so approvals can bind to its invocation records")
     v = sub.add_parser("validate", help="check a findings.json against the sdi-findings/1 schema")
     v.add_argument("file")
     for _p in (v, ):
@@ -307,9 +312,17 @@ def _main(argv: Optional[List[str]] = None) -> int:
 
     if a.mode == "audit-run":
         from . import orchestrate as O
-        hunter = O.CommandAdapter(shlex.split(a.agent_cmd), a.agent_env, model=a.agent_model, name="agent-cmd")
-        validator = O.CommandAdapter(shlex.split(a.validator_agent_cmd), a.agent_env, model=a.validator_model, name="validator-cmd") if a.validator_agent_cmd else None
-        res = O.run_audit(a.repo, a.out, hunter, validator, profile=a.profile, max_invocations=a.max_invocations, timeout=a.timeout)
+        from . import evidence as _E
+        if a.agent_image:
+            from .agentiso import ContainerAgentAdapter as _CA
+            mk = lambda cmd, model, name: _CA(a.agent_image, shlex.split(cmd), a.approved_image_digest, ("none", a.agent_network), a.agent_network, a.agent_env,
+                                              protected=a.protect + [a.out], model=model, name=name)
+        else:
+            print("sdi-drift: WARNING: the agent runs on the host with your user's access; this is not OS-enforced isolation (use --agent-image)", file=sys.stderr)
+            mk = lambda cmd, model, name: O.CommandAdapter(shlex.split(cmd), a.agent_env, model=model, name=name)
+        hunter = mk(a.agent_cmd, a.agent_model, "agent-cmd")
+        validator = mk(a.validator_agent_cmd, a.validator_model, "validator-cmd") if a.validator_agent_cmd else None
+        res = O.run_audit(a.repo, a.out, hunter, validator, profile=a.profile, max_invocations=a.max_invocations, timeout=a.timeout, key=_E.load_key(a.key_file))
         print(f"audit run {res.run_status}: {res.agents_launched} agent invocation(s), {len(res.candidates)} candidate(s), {len(res.dropped)} dropped by checks; report: {a.out}/REPORT.md")
         for r in res.incomplete_reasons:
             print("  incomplete: " + r)

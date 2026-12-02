@@ -27,7 +27,7 @@ from typing import Callable, Dict, List, Optional
 
 from . import audit as A
 from . import execprofile as X
-from .evidence import snapshot_tree, tree_hash
+from .evidence import git_head, sha256_file, sign_run_metadata, snapshot_tree, tree_hash
 
 OPEN, CLOSE = "<<<SDI-JSON", "SDI-JSON>>>"
 MAX_OUTPUT = 400_000
@@ -43,19 +43,22 @@ def is_secret_path(rel: str) -> bool:
     return any(_SECRET_NAME.search(part) for part in rel.replace("\\", "/").split("/"))
 
 
-def make_workspace(repo: str):
+def make_workspace(repo: str, world_readable: bool = False):
     """A fresh, private, read-only copy of the source for ONE invocation: no symlinks, hard links or special files, no credential-like
     files, owner-only modes, directories and files made read-only so the agent cannot rewrite the source it reviews.
     Returns (root, src, excluded). Read-only is an OS permission, not a sandbox: a process running as the same user can chmod it
     back, which is why the post-run hash check stays as the second layer."""
     root = tempfile.mkdtemp(prefix="sdi-agent-ws-")
     src = os.path.join(root, "src")
-    excluded = snapshot_tree(repo, src, exclude=is_secret_path)
+    excluded = snapshot_tree(repo, src, readable_by_others=world_readable, exclude=is_secret_path)
+    # world_readable is for a container agent running as another uid: the kernel's read-only bind mount (not these modes) is then the
+    # protection against modification
+    fm, dm = (0o444, 0o555) if world_readable else (0o400, 0o500)
     for d, dirs, files in os.walk(src, followlinks=False):
         for f in files:
-            os.chmod(os.path.join(d, f), 0o400)
+            os.chmod(os.path.join(d, f), fm)
     for d, dirs, files in os.walk(src, topdown=False, followlinks=False):
-        os.chmod(d, 0o500)
+        os.chmod(d, dm)
     os.makedirs(os.path.join(root, "home"), mode=0o700)
     return root, src, excluded
 
@@ -83,6 +86,8 @@ class AgentResult:
 
 
 class Adapter:
+    isolation = "none: host process, same user as the controller"
+    world_readable_workspace = False
     name = "base"
     model = ""
     provider = ""
@@ -287,20 +292,24 @@ class RunResult:
     ledger: Dict = field(default_factory=dict)
 
 
-def _call(adapter: Adapter, role: str, prompt: str, snap: str, timeout: int, budget: Budget, log: List[Dict], from_reserve: bool = False) -> Optional[object]:
+def _call(adapter: Adapter, role: str, prompt: str, snap: str, timeout: int, budget: Budget, log: List[Dict], from_reserve: bool = False,
+          subject: Optional[Dict] = None) -> Optional[object]:
     if not budget.can_spend(1, from_reserve):
         log.append({"role": role, "skipped": "budget"})
         return None
     budget.spend()
     inv_id = "inv-" + secrets.token_hex(6)
-    root, ws, excluded = make_workspace(snap)  # `snap` is the repository path: every invocation gets its own fresh copy
+    root, ws, excluded = make_workspace(snap, world_readable=bool(getattr(adapter, "world_readable_workspace", False)))  # `snap` is the repository path: every invocation gets its own fresh copy
     try:
         r = adapter.invoke(role, prompt, ws, timeout)
     finally:
         drop_workspace(root)
     entry = {"invocation_id": inv_id, "workspace_excluded_count": len(excluded), "role": role, "ok": r.ok, "adapter": r.adapter, "model": r.model, "provider": r.provider, "simulated": r.simulated,
              "error": r.error, "workspace_modified": r.workspace_modified, "duration_s": round(r.duration_s, 2),
-             "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()[:16], "output_sha256": hashlib.sha256(r.text.encode()).hexdigest()[:16]}
+             "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()[:16], "output_sha256": hashlib.sha256(r.text.encode()).hexdigest()[:16],
+             "isolation": getattr(adapter, "isolation", "none: host process, same user as the controller")}
+    if subject:
+        entry["subject"] = subject  # written by the orchestrator from its own data, never from agent output
     log.append(entry)
     if not r.ok:
         return None
@@ -310,8 +319,38 @@ def _call(adapter: Adapter, role: str, prompt: str, snap: str, timeout: int, bud
     return doc
 
 
+def test_review_prompt(fingerprint: str, test_text: str) -> str:
+    return (PRE + "Role: independent test reviewer. A test was written to demonstrate ONE security boundary violation for the finding below. Decide whether the "
+            "test, when it passes, really exercises the vulnerable code and observes a boundary violation. Reject tests that only print the expected "
+            "outcome line, hard-code it, or do not call the affected code.\n" + _fence("finding_fingerprint", fingerprint) + "\n" + _fence("test_file", test_text) + "\n" +
+            _contract('{"verdict":"approve|reject","notes":"..."}'))
+
+
+def review_test(adapter: Adapter, repo: str, fingerprint: str, test_rel: str, budget: "Budget", log: List[Dict], timeout: int = 900,
+                discovered_invocation_id: str = "") -> Optional[Dict]:
+    """A fresh invocation that reviews the exact test file for one finding. The orchestrator itself records which fingerprint and which test
+    hash the invocation was shown, and the agent's verdict, in the invocation log (later signed). `approve-test --run-metadata` accepts
+    only such an entry. Returns the log entry or None when the call could not be made."""
+    full = _in_repo(repo, test_rel)
+    if not full:
+        return None
+    th = sha256_file(full)
+    with open(full, encoding="utf-8", errors="replace") as fh:
+        text = fh.read(200_000)
+    doc = _call(adapter, "validator:test-review", test_review_prompt(fingerprint, text), repo, 900 if timeout is None else timeout, budget, log, from_reserve=True,
+                subject={"fingerprint": fingerprint, "test_file_hash": th})
+    e = log[-1]
+    if "invocation_id" not in e:
+        return None
+    v = doc.get("verdict") if isinstance(doc, dict) else None
+    e["review_verdict"] = v if v in ("approve", "reject") else "unusable"
+    e["discovered_invocation_id"] = discovered_invocation_id
+    return e
+
+
 def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adapter] = None, critic: Optional[Adapter] = None,
-              profile: str = "standard", max_invocations: Optional[int] = None, timeout: int = 900, max_playbooks: int = 12) -> RunResult:
+              profile: str = "standard", max_invocations: Optional[int] = None, timeout: int = 900, max_playbooks: int = 12,
+              key: Optional[bytes] = None) -> RunResult:
     """Hunt -> validate (fresh invocation) -> critic -> final verify. Writes artifacts and returns what happened.
     Findings leave here as needs_validation or rejected; confirmation is a separate, evidence-gated step."""
     repo = os.path.realpath(repo)
@@ -333,7 +372,7 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
     if gate["run_status"] == "incomplete":
         res.run_status, res.incomplete_reasons = "incomplete", [gate["incomplete_reason"]]
         res.ledger = ledger
-        _write_all(res, arch, log, adapters=(hunter, validator, critic), profile=profile, gate=gate)
+        _write_all(res, arch, log, adapters=(hunter, validator, critic), profile=profile, gate=gate, repo=repo, key=key)
         return res
     budget = Budget(profile, max_invocations, reserve=gate["reserved"] if max_invocations is not None else 0)
     snaps = tempfile.mkdtemp(prefix="sdi-agent-run-")
@@ -420,11 +459,11 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
     if any(l.get("skipped") == "budget" for l in log):
         res.incomplete_reasons.append("budget exhausted: some invocations were skipped")
     res.run_status = "incomplete" if res.incomplete_reasons else "complete"
-    _write_all(res, arch, log, adapters=(hunter, validator, critic), profile=profile, gate=gate)
+    _write_all(res, arch, log, adapters=(hunter, validator, critic), profile=profile, gate=gate, repo=repo, key=key)
     return res
 
 
-def _write_all(res: RunResult, arch: Dict, log: List[Dict], adapters, profile: str, gate: Dict) -> None:
+def _write_all(res: RunResult, arch: Dict, log: List[Dict], adapters, profile: str, gate: Dict, repo: str = "", key: Optional[bytes] = None) -> None:
     d = res.out_dir
     res.agents_launched = res.agents_launched or sum(1 for l in log if "skipped" not in l)
     res.simulated = res.simulated or any(a.simulated for a in adapters)
@@ -432,11 +471,16 @@ def _write_all(res: RunResult, arch: Dict, log: List[Dict], adapters, profile: s
             "agents_launched": res.agents_launched, "simulated": res.simulated, "budget": gate,
             "independence": ("validator and hunter share adapter and model: separate invocations, not independent evaluations"
                              if len({(a.name, a.model) for a in adapters[:2]}) == 1 else "validator uses a different adapter or model than the hunter"),
-            "invocations": log, "dropped_candidates": res.dropped}
+            "invocations": log, "dropped_candidates": res.dropped,
+            "source": {"commit": git_head(repo) if repo else "", "tree_hash": tree_hash(repo) if repo else ""},
+            "agent_isolation": [getattr(a, "isolation", "none: host process, same user as the controller") for a in adapters],
+            "authenticated": bool(key)}
     for name, obj in (("run-metadata.json", meta), ("architecture.json", arch), ("coverage-ledger.json", res.ledger),
                       ("candidates.json", {"audit": {"target": os.path.basename(arch.get("root", "")), "source_ref": "", "hunted_cwes": []}, "candidates": [_emit_form(c) for c in res.candidates]})):
         with open(os.path.join(d, name), "w", encoding="utf-8") as fh:
             json.dump(obj, fh, indent=2)
+    if key:
+        sign_run_metadata(os.path.join(d, "run-metadata.json"), key)  # the log becomes an authenticated orchestrator record
     with open(os.path.join(d, "REPORT.md"), "w", encoding="utf-8") as fh:
         fh.write(report_markdown(res, meta))
 
