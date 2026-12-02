@@ -241,6 +241,27 @@ def compute_metrics(findings: List[NFinding], tool_order: List[str]) -> dict:
     return metrics
 
 
+class VerifiedDoc(dict):
+    """A findings document whose `confirmed` entries were re-verified in this process by `enforce_evidence` or produced by `merge_docs`.
+    JSON read from disk is a plain dict and can never be a VerifiedDoc, so a forged `confirmed` cannot claim this status."""
+
+
+def trusted_view(doc: dict) -> dict:
+    """Output/decision boundary for any consumer that re-emits findings: a document that was not verified in this process has every
+    `confirmed` entry shown as needs_validation. Does not mutate the input."""
+    if isinstance(doc, VerifiedDoc):
+        return doc
+    import copy
+    out = copy.deepcopy(doc)
+    for f in out.get("findings", []) if isinstance(out, dict) else []:
+        if isinstance(f, dict) and f.get("verdict") == "confirmed":
+            f["verdict"] = "needs_validation"
+            ev = f.setdefault("evidence", {}) if isinstance(f.get("evidence", {}), dict) else {}
+            ev["evidence_status"] = "unverified"
+            ev["validation_note"] = "claimed confirmed in an unverified document; not re-verified at this boundary"
+    return out
+
+
 def enforce_evidence(doc: dict, store=None, repo: str = ".", run_id=None, strict: bool = False, key=None, require_review: bool = False, register: bool = False):
     """Security boundary for `confirmed`. `validate` only checks structure; this re-verifies every confirmed finding against the
     trusted evidence store (recomputing hashes, binding to run, revision, finding id and replay). A confirmed finding that cannot be
@@ -272,7 +293,7 @@ def enforce_evidence(doc: dict, store=None, repo: str = ".", run_id=None, strict
             report["downgraded"].append({"id": f.get("id"), "reasons": reasons})
         else:
             report["verified"] += 1
-    return out, report
+    return VerifiedDoc(out), report
 
 
 def merge_docs(docs: List[dict], evidence: Optional[dict] = None) -> dict:
@@ -322,7 +343,7 @@ def merge_docs(docs: List[dict], evidence: Optional[dict] = None) -> dict:
     errs = validate(doc)
     if errs:
         raise RuntimeError("internal error: merge produced an invalid document: " + "; ".join(errs[:3]))
-    return doc
+    return VerifiedDoc(doc)  # every input was passed through enforce_evidence above
 
 
 def to_snapshot(doc: dict, snapshot_id: str):

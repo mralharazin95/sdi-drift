@@ -360,7 +360,7 @@ class ConsumptionBoundary(Fx):
 
     def doc(self, eid, fid=None):
         from sdi_drift import findings as F
-        return {"schema": F.SCHEMA, "run": {}, "tools": [{"tool": "manual", "category": "manual", "status": "ok", "version": "1"}],
+        return {"schema": F.SCHEMA, "run": {}, "tools": [{"tool": "manual", "category": "manual", "status": "ok", "version": "1", "finding_count": 1, "note": ""}],
                 "coverage_gaps": [], "metrics": {},
                 "findings": [{"id": fid or FP, "tool": "manual", "category": "manual", "rule_id": "r", "cwe": "CWE-862", "severity": "HIGH",
                               "file": "a.py", "line": 1, "message": "m", "verdict": "confirmed",
@@ -374,6 +374,24 @@ class ConsumptionBoundary(Fx):
         self.assertEqual(out["findings"][0]["verdict"], "needs_validation")
         self.assertEqual(d["findings"][0]["verdict"], "confirmed")  # input not mutated
         self.assertEqual(rep["verified"], 0)
+
+    def test_forged_confirmed_cannot_survive_any_reemission(self):
+        """Call-graph audit regression: every public path that re-emits a findings document shows a forged `confirmed` as unverified."""
+        from sdi_drift import findings as F
+        from sdi_drift.scan import write_outputs
+        d = self.doc("ev-forged")
+        self.assertNotIsInstance(json.loads(json.dumps(d)), F.VerifiedDoc)
+        self.assertEqual(F.trusted_view(d)["findings"][0]["verdict"], "needs_validation")
+        m = F.merge_docs([d, self.doc("ev-forged-2", fid="second-id")], {"store": self.store, "repo": self.repo, "run_id": RUN})
+        self.assertTrue(all(f["verdict"] != "confirmed" for f in m["findings"]))  # merge of forged inputs is downgraded
+        forged = json.loads(json.dumps(m)); forged["findings"][0]["verdict"] = "confirmed"  # a plain dict from disk, forged after the fact
+        self.assertNotIsInstance(forged, F.VerifiedDoc)
+        paths = write_outputs(forged, os.path.join(self.base, "o"))
+        self.assertNotIn('"verdict": "confirmed"', open(paths["findings"]).read())
+        # only a document verified in this process keeps `confirmed`
+        rec = self.record(); good = self.doc(rec["evidence_id"])
+        v, _ = F.enforce_evidence(good, self.store, self.repo, RUN)
+        self.assertIsInstance(v, F.VerifiedDoc); self.assertEqual(F.trusted_view(v)["findings"][0]["verdict"], "confirmed")
 
     def test_no_store_fails_closed(self):
         from sdi_drift import findings as F
