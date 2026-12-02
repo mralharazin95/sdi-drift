@@ -1,7 +1,7 @@
 """Stage 2 tests: execution profiles, docker command lint, sandbox probe evaluation, safe artifact export.
 No Docker is needed. These test our checks, not a real container; `probe_sandbox` against a real container is
 unexecuted here (blocker: Docker unavailable)."""
-import os, shutil, subprocess, sys, tempfile, unittest
+import json, os, shutil, subprocess, sys, tempfile, unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -9,6 +9,7 @@ from sdi_drift import execprofile as X
 from sdi_drift import evidence as E
 from sdi_drift.sandbox import Sandbox
 from tests.test_evidence import Fx, FP, RUN
+from tests.test_evidence import EFFECTIVE_OK
 
 
 def good_cmd():
@@ -85,7 +86,7 @@ class Export(unittest.TestCase):
         os.symlink(self.base, os.path.join(self.s, "dirlink"))
         os.link(secret, os.path.join(self.s, "hard"))
         os.mkfifo(os.path.join(self.s, "fifo"))
-        ex, ref = X.safe_export(self.s, self.d)
+        ex, ref = X.safe_export(self.s, self.d, allow=("*",), recursive=True)
         self.assertEqual(sorted(ex), ["ok.txt", os.path.join("sub", "n.txt")])
         self.assertEqual(len(ref), 4, ref)
         self.assertFalse(os.path.exists(os.path.join(self.d, "link")) or os.path.exists(os.path.join(self.d, "hard")))
@@ -94,10 +95,98 @@ class Export(unittest.TestCase):
     def test_limits(self):
         for i in range(5):
             open(os.path.join(self.s, f"f{i}"), "w").write("x" * 10)
-        ex, ref = X.safe_export(self.s, self.d, max_files=2)
+        ex, ref = X.safe_export(self.s, self.d, max_files=2, allow=("*",))
         self.assertEqual(len(ex), 2); self.assertTrue(ref)
-        ex, ref = X.safe_export(self.s, self.d + "2", max_bytes=25)
+        ex, ref = X.safe_export(self.s, self.d + "2", max_bytes=25, allow=("*",))
         self.assertLessEqual(len(ex), 2); self.assertTrue(ref)
+
+
+    def test_nothing_exported_by_default_and_allowlist_is_respected(self):
+        open(os.path.join(self.s, "result.json"), "w").write("{}")
+        open(os.path.join(self.s, "payload.bin"), "w").write("x")
+        os.makedirs(os.path.join(self.s, "deep")); open(os.path.join(self.s, "deep", "result.json"), "w").write("{}")
+        self.assertEqual(X.safe_export(self.s, self.d), ([], []))
+        ex, _ = X.safe_export(self.s, self.d + "a", allow=X.EXPORT_ALLOW)
+        self.assertEqual(ex, ["result.json"])  # not recursive, payload.bin not allowlisted
+
+    def test_destination_is_created_exclusively_and_scratch_root_symlink_refused(self):
+        open(os.path.join(self.s, "a.txt"), "w").write("one")
+        self.assertEqual(X.safe_export(self.s, self.d, allow=("*",))[0], ["a.txt"])
+        ex, ref = X.safe_export(self.s, self.d, allow=("*",))  # second export into the same destination must not overwrite
+        self.assertEqual(ex, []); self.assertTrue(any("exclusively" in r for r in ref))
+        link = os.path.join(self.base, "scratch-link"); os.symlink(self.s, link)
+        ex, ref = X.safe_export(link, self.d + "b", allow=("*",))
+        self.assertEqual(ex, []); self.assertTrue(ref)
+
+    def test_symlinked_subdirectory_and_swap_between_list_and_open(self):
+        outside = os.path.join(self.base, "outside"); os.makedirs(outside); open(os.path.join(outside, "s.txt"), "w").write("SECRET")
+        os.symlink(outside, os.path.join(self.s, "sub"))
+        ex, ref = X.safe_export(self.s, self.d, allow=("*",), recursive=True)
+        self.assertEqual(ex, []); self.assertTrue(any("symlink" in r for r in ref))
+        # race: a regular file is replaced by a symlink after it was listed. O_NOFOLLOW on the parent-relative open refuses it.
+        victim = os.path.join(self.s, "v.txt"); open(victim, "w").write("ok")
+        real_open = os.open
+        def swap(path, flags, *a, **k):
+            if path == "v.txt" and os.path.lexists(victim) and not os.path.islink(victim):
+                os.unlink(victim); os.symlink(os.path.join(outside, "s.txt"), victim)
+            return real_open(path, flags, *a, **k)
+        from unittest import mock
+        with mock.patch("os.open", swap):
+            ex, ref = X.safe_export(self.s, self.d + "r", allow=("*",))
+        self.assertEqual(ex, []); self.assertFalse(os.path.exists(os.path.join(self.d + "r", "v.txt")))
+
+
+class QuotaAndPolicyValues(unittest.TestCase):
+    def test_scratch_quota_kills_the_run(self):
+        import sys
+        d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d, True)
+        code = "import time\nf=open(%r,'wb')\nwhile True:\n f.write(b'x'*65536); f.flush(); time.sleep(0.01)" % os.path.join(d, "big")
+        info = {}
+        rc, out, err, timed, trunc = X.run_bounded([sys.executable, "-c", code], timeout=30, watch_dir=d, watch_max_bytes=1 << 20, info=info)
+        self.assertTrue(info.get("scratch_quota_exceeded")); self.assertTrue(timed)
+        self.assertLess(os.path.getsize(os.path.join(d, "big")), 64 << 20)
+
+    def test_option_values_are_validated(self):
+        base = StrictPolicyModel.BASE
+        def put(old, new):
+            return [new if x == old else x for x in base]
+        for bad in (put("/s:/work:ro", "/s:/work:rw"), put("/s:/work:ro", "/s:/etc:ro"), put("/s:/work:ro", "rel:/work:ro"),
+                    put("/tmp:rw,size=64m", "/tmp:rw"), put("/tmp:rw,size=64m", "/tmp:rw,size=64m,exec"), put("/s:/work:ro", "/s:/scratch:ro")):
+            self.assertTrue(X.lint_docker_argv(bad), bad)
+        ok = base[:-5] + ["--ulimit", "fsize=1048576:1048576"] + base[-5:]
+        self.assertEqual(X.lint_docker_argv(ok), [])
+        self.assertTrue(X.lint_docker_argv(base[:-5] + ["--ulimit", "nofile=1:1"] + base[-5:]))
+
+
+class EffectiveConfig(unittest.TestCase):
+    """SYNTHETIC inspect documents shaped like `docker inspect` output. They test our checker, not a real daemon;
+    the real-daemon check runs in tests/test_evidence.py::RealDocker (CI only)."""
+    GOOD = {"Image": "sha256:" + "a" * 64, "Config": {"User": "1000:1000", "Env": ["HOME=/tmp", "PATH=/usr/bin"]},
+            "HostConfig": {"NetworkMode": "none", "ReadonlyRootfs": True, "Privileged": False, "CapDrop": ["ALL"], "CapAdd": None,
+                           "SecurityOpt": ["no-new-privileges"], "Memory": 536870912, "NanoCpus": 10 ** 9, "PidsLimit": 128, "Devices": [],
+                           "Binds": ["/s:/work:ro", "/x:/scratch:rw"], "Tmpfs": {"/tmp": "rw,size=64m"}},  # nosec B108
+            "Mounts": [{"Type": "bind", "Destination": "/work", "RW": False}, {"Type": "bind", "Destination": "/scratch", "RW": True}]}
+
+    def mut(self, path, val):
+        import copy
+        d = copy.deepcopy(self.GOOD); o = d
+        for k in path[:-1]:
+            o = o[k]
+        o[path[-1]] = val
+        return X.effective_subset(d)
+
+    def test_good_passes_and_each_deviation_is_caught(self):
+        pin = self.GOOD["Image"]
+        self.assertEqual(X.effective_failures(X.effective_subset(self.GOOD), pin), [])
+        for path, val in ((("HostConfig", "NetworkMode"), "bridge"), (("HostConfig", "ReadonlyRootfs"), False), (("HostConfig", "Privileged"), True),
+                          (("HostConfig", "CapAdd"), ["SYS_ADMIN"]), (("HostConfig", "CapDrop"), []), (("HostConfig", "SecurityOpt"), ["seccomp=unconfined"]),
+                          (("HostConfig", "SecurityOpt"), []), (("HostConfig", "Memory"), 0), (("HostConfig", "PidsLimit"), -1), (("HostConfig", "NanoCpus"), None),
+                          (("HostConfig", "Binds"), ["/s:/work:rw"]), (("HostConfig", "Binds"), ["/var/run/docker.sock:/work:ro"]),
+                          (("HostConfig", "Devices"), [{"PathOnHost": "/dev/sda"}]), (("HostConfig", "PidMode"), "host"), (("Config", "User"), "0"),
+                          (("Config", "Env"), ["GITHUB_TOKEN=x"]), (("HostConfig", "Tmpfs"), {"/tmp": "rw"}),  # nosec B108
+                          (("Mounts"), [{"Type": "bind", "Destination": "/etc", "RW": True}]), (("Image"), "sha256:" + "b" * 64)):
+            self.assertTrue(X.effective_failures(self.mut(path if isinstance(path, tuple) else (path,), val), pin), path)
+        self.assertTrue(X.effective_failures({}, pin))
 
 
 class Profiles(Fx):
@@ -112,20 +201,68 @@ class Profiles(Fx):
         self.assertFalse([c for c in run.call_args_list if c[0][0][0] == 'docker'])  # git rev-parse is allowed, docker is not
         self.assertEqual(rec["execution_status"], "runner_unavailable"); self.assertFalse(self.verify(rec).ok)
 
+    DIG = "sha256:" + "a" * 64
+
+    def _fake(self, inspect_doc, calls, probe_ok=False):
+        def fake(cmd, *a, **k):
+            calls.append(cmd[1:3])
+            if cmd[1:3] == ["image", "inspect"]:
+                return mock.Mock(returncode=0, stdout=self.DIG + " []\n", stderr="")
+            if cmd[1] == "create":
+                return mock.Mock(returncode=0, stdout="cid\n", stderr="")
+            if cmd[1] == "inspect":
+                return mock.Mock(returncode=0, stdout=json.dumps([inspect_doc]), stderr="")
+            return mock.Mock(returncode=1, stdout="", stderr="")  # `run` (the probe) fails to start; rm and kill succeed trivially
+        return fake
+
+    def _run(self, doc, calls, image=None, approved=None):
+        with mock.patch("subprocess.run", side_effect=self._fake(doc, calls)):
+            return E.run_reproduction(E.Request("python", "repro.py", FP), self.repo, self.store, RUN, sandbox=Sandbox(effective="docker", image=image or self.DIG),
+                                      profile="strict", approved_digests=[self.DIG] if approved is None else approved)
+
+    def good_doc(self):
+        import copy
+        d = copy.deepcopy(EffectiveConfig.GOOD); d["Image"] = self.DIG
+        return d
+
     def test_strict_refuses_when_probe_fails(self):
         calls = []
-
-        def fake(cmd, *a, **k):
-            calls.append(cmd[:2])
-            if cmd[1:3] == ["image", "inspect"]:
-                return mock.Mock(returncode=0, stdout="sha256:abc\n", stderr="")
-            return mock.Mock(returncode=1, stdout="", stderr="")  # probe container fails to start
-        with mock.patch("subprocess.run", side_effect=fake):
-            rec = E.run_reproduction(E.Request("python", "repro.py", FP), self.repo, self.store, RUN, sandbox=Sandbox(effective="docker"), profile="strict")
+        rec = self._run(self.good_doc(), calls)
         self.assertEqual(rec["execution_status"], "runner_unavailable")
         self.assertFalse(rec["sandbox_validation"]["probe_ok"])
         self.assertIn("probe", rec["note"])
         self.assertFalse(self.verify(rec).ok)
+        self.assertNotIn(["start", "-a"], calls)  # the target container was never started
+
+    def test_strict_executes_only_approved_digest_never_a_tag_and_never_pulls(self):
+        for image, approved in (("python:3.12-slim", None), (self.DIG, []), ("img@sha256:" + "b" * 64, None)):
+            calls = []
+            rec = self._run(self.good_doc(), calls, image=image, approved=approved)
+            self.assertEqual(rec["execution_status"], "runner_unavailable", image)
+            self.assertFalse(rec["container_image_pinned"])
+            self.assertFalse([c for c in calls if c[0] in ("pull", "create", "run", "start")], (image, calls))
+
+    def test_effective_config_deviation_prevents_start(self):
+        for path, val in ((("HostConfig", "NetworkMode"), "bridge"), (("HostConfig", "Binds"), ["/s:/work:rw", "/x:/scratch:rw"]), (("HostConfig", "Privileged"), True)):
+            d = self.good_doc(); d[path[0]][path[1]] = val
+            calls = []
+            rec = self._run(d, calls)
+            self.assertEqual(rec["execution_status"], "runner_unavailable", path)
+            self.assertIn("effective container configuration", rec["note"])
+            self.assertNotIn(["start", "-a"], calls)
+
+    def test_strict_verifier_rejects_unpinned_mismatched_or_tampered_records(self):
+        k = b"k" * 32
+        def strict_ok(**over):
+            r = self.record(**over)
+            return self.verify(r, strict=True, key=None).reasons
+        self.assertFalse([x for x in strict_ok() if "pinned" in x or "effective" in x or "immutable" in x])
+        for over in ({"container_image_pinned": False}, {"pinned_digest": "sha256:" + "c" * 64}, {"container_image_ref": "python:3.12-slim"},
+                     {"scratch_quota_exceeded": True}, {"pinned_digest": "tag"}):
+            self.assertTrue([x for x in strict_ok(**over) if "strict policy" in x or "scratch" in x], over)
+        bad = dict(E_OK := dict(self.record()["sandbox_validation"]))
+        bad["effective_config"] = dict(bad["effective_config"], network_mode="bridge")
+        self.assertTrue([x for x in strict_ok(sandbox_validation=bad) if "effective container configuration" in x])
 
     def test_verifier_rejects_weak_profiles_and_bad_lint(self):
         self.assertTrue(self.verify(self.record()).ok)

@@ -13,10 +13,13 @@ Stdlib only, Python 3.9+.
 """
 from __future__ import annotations
 
+import fnmatch
+import json
 import os
+import re
 import stat
 import subprocess
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 PROFILES = ("source-only", "sandboxed", "strict")
 ENV_ALLOW = ("HOME", "LANG", "LC_ALL", "PATH", "TZ", "PYTHONHASHSEED")
@@ -49,9 +52,29 @@ def sanitized_env(extra: Optional[Dict[str, str]] = None, source: Optional[Dict[
 # the security options have exactly one accepted value. Anything else is rejected, so a later duplicate cannot override an earlier
 # safe value (Docker uses the last occurrence) and new dangerous flags are refused by default.
 _VALUE_OPTS = {"--name": None, "--pull": {"never"}, "--network": {"none"}, "--cap-drop": {"ALL"}, "--security-opt": {"no-new-privileges"},
-               "--pids-limit": None, "--memory": None, "--cpus": None, "--tmpfs": None, "-u": None, "-e": None, "-v": None, "-w": None}
+               "--pids-limit": None, "--memory": None, "--cpus": None, "--tmpfs": None, "-u": None, "-e": None, "-v": None, "-w": None,
+               "--ulimit": None}
 _FLAG_OPTS = {"--rm", "--read-only"}
 _MULTI_OK = {"--tmpfs", "-e", "-v"}
+# R-09: values, not only option names. A mount is exactly <absolute host path>:/work:ro or <absolute host path>:/scratch:rw; a tmpfs must
+# be size-limited and noexec; the only ulimit accepted is a per-file size cap.
+_MOUNTS = {"/work": "ro", "/scratch": "rw"}
+_TMPFS_RE = re.compile(r"^/[A-Za-z0-9_/.-]*:(?:[a-z]+,)*size=\d+[kKmMgG](?:,[a-z]+)*$")
+_ULIMIT_RE = re.compile(r"^fsize=\d+:\d+$")
+
+
+def _value_problems(o: str, v: str) -> List[str]:
+    if o == "-v":
+        parts = v.rsplit(":", 2)
+        if len(parts) != 3 or not parts[0].startswith("/") or ":" in parts[0] or _MOUNTS.get(parts[1]) != parts[2]:
+            return [f"mount {v.split(':')[0]!r} must be <abs path>:/work:ro or <abs path>:/scratch:rw"]
+    if o == "--tmpfs" and not _TMPFS_RE.match(v):
+        return ["tmpfs must be an absolute path with an explicit size= limit"]
+    if o == "--tmpfs" and "exec" in v.split(":", 1)[1].split(",") and "noexec" not in v.split(":", 1)[1].split(","):
+        return ["tmpfs must not allow exec"]
+    if o == "--ulimit" and not _ULIMIT_RE.match(v):
+        return ["only --ulimit fsize=<soft>:<hard> is permitted"]
+    return []
 
 
 def policy_check(argv: List[str]) -> List[str]:
@@ -75,6 +98,7 @@ def policy_check(argv: List[str]) -> List[str]:
             allowed = _VALUE_OPTS[o]
             if allowed is not None and v not in allowed:
                 bad.append(f"option {o} value {v!r} is not permitted")
+            bad.extend(_value_problems(o, v))
             seen[o] = seen.get(o, 0) + 1
             if seen[o] > 1 and o not in _MULTI_OK:
                 bad.append(f"option {o} is given more than once")
@@ -140,7 +164,32 @@ def lint_docker_argv(argv: List[str]) -> List[str]:
     return bad
 
 
-def run_bounded(argv: List[str], timeout: int, max_bytes: int = 1 << 20, env: Optional[Dict[str, str]] = None, cwd: Optional[str] = None):
+def _dir_usage(path: str, cap: int) -> int:
+    """Bytes used under `path` without following links; stops counting once `cap` is exceeded."""
+    total = 0
+    stack = [path]
+    while stack:
+        d = stack.pop()
+        try:
+            with os.scandir(d) as it:
+                for e in it:
+                    try:
+                        st = e.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if stat.S_ISDIR(st.st_mode):
+                        stack.append(e.path)
+                    else:
+                        total += st.st_blocks * 512 if hasattr(st, "st_blocks") else st.st_size
+                    if total > cap:
+                        return total
+        except OSError:
+            continue
+    return total
+
+
+def run_bounded(argv: List[str], timeout: int, max_bytes: int = 1 << 20, env: Optional[Dict[str, str]] = None, cwd: Optional[str] = None,
+                watch_dir: Optional[str] = None, watch_max_bytes: int = 0, info: Optional[Dict] = None):
     """Run argv (no shell) in its own session with bounded streaming capture. Each stream keeps at most `max_bytes`; the rest is
     read and discarded so the child never blocks and memory stays bounded. On timeout or when output exceeds twice the cap's
     flood limit the whole process group is killed. Returns (returncode, stdout, stderr, timed_out, truncated)."""
@@ -178,10 +227,23 @@ def run_bounded(argv: List[str], timeout: int, max_bytes: int = 1 << 20, env: Op
     for t in ts:
         t.start()
     timed_out = False
-    try:
-        proc.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        timed_out = True
+    import time
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            proc.wait(timeout=0.25)
+            break
+        except subprocess.TimeoutExpired:
+            pass
+        if watch_dir and watch_max_bytes and _dir_usage(watch_dir, watch_max_bytes) > watch_max_bytes:
+            # scratch quota: enforced by polling, so a burst between polls can overshoot (per-file --ulimit fsize bounds each file)
+            if info is not None:
+                info["scratch_quota_exceeded"] = True
+            timed_out = True
+            break
+        if time.monotonic() > deadline:
+            timed_out = True
+            break
     # whether or not the main process ended, nothing in its group may outlive the run
     _kill_group(proc)
     try:
@@ -255,59 +317,206 @@ def probe_sandbox(docker_prefix: List[str], image_args: List[str], timeout: int 
     return (not bad), bad, res
 
 
-def safe_export(scratch: str, dest: str, max_files: int = MAX_EXPORT_FILES, max_bytes: int = MAX_EXPORT_BYTES) -> Tuple[List[str], List[str]]:
-    """Copy regular files out of an untrusted scratch directory into `dest`. Refuses symlinks, hard links,
-    special files, path traversal and oversize output. Files are opened with O_NOFOLLOW and checked again with
-    fstat on the open descriptor, so swapping a file for a link between check and open does not help.
+EXPORT_ALLOW = ("result.json", "*.txt", "*.log")  # what a reproduction may hand back by default (top level only)
+
+
+def safe_export(scratch: str, dest: str, max_files: int = MAX_EXPORT_FILES, max_bytes: int = MAX_EXPORT_BYTES,
+                allow: Optional[Sequence[str]] = None, recursive: bool = False, max_depth: int = 3) -> Tuple[List[str], List[str]]:
+    """Copy allowlisted regular files out of an untrusted scratch directory into `dest`.
+
+    Nothing is exported unless `allow` (fnmatch patterns on the relative path) is given, and directories are not entered unless
+    `recursive`. Traversal is descriptor based: the scratch and destination roots are opened once with O_NOFOLLOW|O_DIRECTORY and
+    every further component is opened relative to its parent descriptor with O_NOFOLLOW, so a path component swapped for a link after
+    it was listed cannot redirect the read or the write. Each source is re-checked with fstat against its lstat (device and inode),
+    must be a regular single-link file, and is refused if it changes while being read. Destination files are created exclusively.
     Returns (exported relative paths, refusal reasons)."""
     exported: List[str] = []
     refused: List[str] = []
-    total = 0
-    root = os.path.realpath(scratch)
-    os.makedirs(dest, exist_ok=True)
-    for d, dirs, files in os.walk(root, followlinks=False):
-        for name in list(dirs):
-            if os.path.islink(os.path.join(d, name)):
-                refused.append(f"directory symlink skipped: {name}")
-                dirs.remove(name)
-        for name in sorted(files):
-            full = os.path.join(d, name)
-            rel = os.path.relpath(full, root)
-            if len(exported) >= max_files:
-                refused.append("too many files; remaining output not exported")
-                return exported, refused
-            if ".." in rel.split(os.sep) or os.path.isabs(rel):
-                refused.append(f"unsafe path: {rel[:60]}")
-                continue
+    if not allow:
+        return exported, refused
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    dflags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | nofollow
+    try:
+        sfd = os.open(scratch, dflags)
+    except OSError:
+        return exported, ["scratch directory could not be opened without following links"]
+    state = {"files": 0, "bytes": 0, "stop": False}
+    opened: List[int] = [sfd]
+    try:
+        os.makedirs(dest, exist_ok=True)
+        dfd = os.open(dest, dflags)
+        opened.append(dfd)
+
+        def walk(src_fd: int, dst_fd: int, prefix: str, depth: int) -> None:
             try:
-                fd = os.open(full, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+                names = sorted(os.listdir(src_fd))
             except OSError:
-                refused.append(f"not openable without following links: {rel[:60]}")
-                continue
-            try:
-                st = os.fstat(fd)
-                if not stat.S_ISREG(st.st_mode):
+                refused.append(f"directory unreadable: {prefix or '.'}")
+                return
+            for name in names:
+                if state["stop"]:
+                    return
+                rel = prefix + name
+                if not name or name in (".", "..") or "/" in name or "\0" in name or len(name) > 200:
+                    refused.append(f"unsafe name: {rel[:60]!r}")
+                    continue
+                try:
+                    lst = os.stat(name, dir_fd=src_fd, follow_symlinks=False)
+                except OSError:
+                    refused.append(f"vanished: {rel[:60]}")
+                    continue
+                if stat.S_ISLNK(lst.st_mode):
+                    refused.append(f"symlink refused: {rel[:60]}")
+                    continue
+                if stat.S_ISDIR(lst.st_mode):
+                    if not recursive or depth >= max_depth:
+                        continue
+                    try:
+                        cfd = os.open(name, dflags, dir_fd=src_fd)
+                    except OSError:
+                        refused.append(f"directory not openable without following links: {rel[:60]}")
+                        continue
+                    opened.append(cfd)
+                    cst = os.fstat(cfd)
+                    if (cst.st_dev, cst.st_ino) != (lst.st_dev, lst.st_ino):
+                        refused.append(f"directory changed while being opened: {rel[:60]}")
+                        continue
+                    try:
+                        os.mkdir(name, 0o755, dir_fd=dst_fd)
+                        ndfd = os.open(name, dflags, dir_fd=dst_fd)
+                    except OSError:
+                        refused.append(f"destination directory could not be created exclusively: {rel[:60]}")
+                        continue
+                    opened.append(ndfd)
+                    walk(cfd, ndfd, rel + "/", depth + 1)
+                    continue
+                if not stat.S_ISREG(lst.st_mode):
                     refused.append(f"special file refused: {rel[:60]}")
                     continue
-                if st.st_nlink > 1:
-                    refused.append(f"hard link refused: {rel[:60]}")
+                if not any(fnmatch.fnmatchcase(rel, pat) for pat in allow):
+                    continue  # not allowlisted: silently not exported
+                if state["files"] >= max_files:
+                    refused.append("too many files; remaining output not exported")
+                    state["stop"] = True
+                    return
+                try:
+                    fd = os.open(name, os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0), dir_fd=src_fd)
+                except OSError:
+                    refused.append(f"not openable without following links: {rel[:60]}")
                     continue
-                if total + st.st_size > max_bytes:
-                    refused.append(f"output size limit reached at {rel[:60]}")
-                    return exported, refused
-                data = b""
-                with os.fdopen(fd, "rb", closefd=False) as fh:
-                    data = fh.read(st.st_size + 1)
-                if len(data) > st.st_size:
-                    refused.append(f"file grew while being read: {rel[:60]}")
-                    continue
-                out = os.path.join(dest, rel)
-                os.makedirs(os.path.dirname(out), exist_ok=True)
-                with open(out, "wb") as oh:
-                    oh.write(data)
-                os.chmod(out, 0o444)
-                total += len(data)
-                exported.append(rel)
-            finally:
+                try:
+                    st = os.fstat(fd)
+                    if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != (lst.st_dev, lst.st_ino):
+                        refused.append(f"file changed type or identity while being opened: {rel[:60]}")
+                        continue
+                    if st.st_nlink > 1:
+                        refused.append(f"hard link refused: {rel[:60]}")
+                        continue
+                    if state["bytes"] + st.st_size > max_bytes:
+                        refused.append(f"output size limit reached at {rel[:60]}")
+                        state["stop"] = True
+                        return
+                    with os.fdopen(os.dup(fd), "rb") as fh:
+                        data = fh.read(st.st_size + 1)
+                    st2 = os.fstat(fd)
+                    if len(data) != st.st_size or (st2.st_size, st2.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
+                        refused.append(f"file changed while being read: {rel[:60]}")
+                        continue
+                    try:
+                        ofd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow, 0o444, dir_fd=dst_fd)
+                    except OSError:
+                        refused.append(f"destination exists or could not be created exclusively: {rel[:60]}")
+                        continue
+                    with os.fdopen(ofd, "wb") as oh:
+                        oh.write(data)
+                    state["bytes"] += len(data)
+                    state["files"] += 1
+                    exported.append(rel)
+                finally:
+                    os.close(fd)
+
+        walk(sfd, dfd, "", 0)
+    finally:
+        for fd in opened:
+            try:
                 os.close(fd)
+            except OSError:
+                pass
     return exported, refused
+
+
+# ---------------------------------------------------------------- effective container configuration (R-09)
+# `docker create` + `docker inspect` gives what the daemon will actually apply. The subset below is what the verifier re-checks later from
+# the stored record, instead of trusting a boolean.
+def effective_subset(inspect_doc) -> Dict:
+    d = inspect_doc[0] if isinstance(inspect_doc, list) and inspect_doc else inspect_doc
+    if not isinstance(d, dict):
+        return {}
+    hc, cf = d.get("HostConfig") or {}, d.get("Config") or {}
+    return {"image_id": d.get("Image"), "user": cf.get("User"), "env": cf.get("Env") or [], "entrypoint": cf.get("Entrypoint"),
+            "network_mode": hc.get("NetworkMode"), "readonly_rootfs": hc.get("ReadonlyRootfs"), "privileged": hc.get("Privileged"),
+            "cap_add": hc.get("CapAdd") or [], "cap_drop": hc.get("CapDrop") or [], "security_opt": hc.get("SecurityOpt") or [],
+            "memory": hc.get("Memory"), "nano_cpus": hc.get("NanoCpus"), "pids_limit": hc.get("PidsLimit"), "devices": hc.get("Devices") or [],
+            "pid_mode": hc.get("PidMode") or "", "ipc_mode": hc.get("IpcMode") or "", "userns_mode": hc.get("UsernsMode") or "",
+            "binds": hc.get("Binds") or [], "tmpfs": hc.get("Tmpfs") or {}, "volumes_from": hc.get("VolumesFrom") or [],
+            "mounts": [{"type": m.get("Type"), "destination": m.get("Destination"), "rw": m.get("RW")} for m in (d.get("Mounts") or []) if isinstance(m, dict)],
+            "ulimits": hc.get("Ulimits") or [], "cgroup_parent": hc.get("CgroupParent") or "", "extra_hosts": hc.get("ExtraHosts") or []}
+
+
+def effective_failures(sub: Dict, pinned_id: str = "") -> List[str]:
+    """Reasons the configuration the daemon will apply is not the one the policy requires. Empty list = acceptable."""
+    if not isinstance(sub, dict) or not sub:
+        return ["no effective container configuration recorded"]
+    bad: List[str] = []
+    if sub.get("network_mode") != "none":
+        bad.append(f"effective network mode is {sub.get('network_mode')!r}, not 'none'")
+    if sub.get("readonly_rootfs") is not True:
+        bad.append("effective root filesystem is not read-only")
+    if sub.get("privileged"):
+        bad.append("container is privileged")
+    if sub.get("cap_add"):
+        bad.append("capabilities are added")
+    if [str(c).upper() for c in sub.get("cap_drop", [])] != ["ALL"]:
+        bad.append("effective cap_drop is not exactly ALL")
+    if not any(str(o).startswith("no-new-privileges") and "false" not in str(o) for o in sub.get("security_opt", [])) or \
+            any(not str(o).startswith("no-new-privileges") for o in sub.get("security_opt", [])):
+        bad.append("effective security options are not exactly no-new-privileges")
+    for k, label in (("memory", "memory limit"), ("nano_cpus", "cpu limit"), ("pids_limit", "pids limit")):
+        v = sub.get(k)
+        if not isinstance(v, int) or v <= 0:
+            bad.append(f"effective {label} is not set")
+    if sub.get("devices"):
+        bad.append("devices are mapped into the container")
+    for k in ("pid_mode", "ipc_mode", "userns_mode"):
+        if sub.get(k) in ("host",):
+            bad.append(f"{k} is host")
+    if sub.get("volumes_from") or sub.get("extra_hosts") or sub.get("cgroup_parent"):
+        bad.append("volumes_from, extra hosts or a cgroup parent are set")
+    u = str(sub.get("user") or "")
+    if not u or u.split(":")[0] in ("0", "root"):
+        bad.append("effective container user is root or unset")
+    for e in sub.get("env", []):
+        n = str(e).split("=", 1)[0].upper()
+        if n not in ("PATH", "HOME", "LANG", "LC_ALL", "TZ", "PYTHONHASHSEED") and any(h in n for h in SECRET_HINTS):
+            bad.append(f"credential-like variable in the container environment: {n}")
+    for b in sub.get("binds", []):
+        parts = str(b).rsplit(":", 2)
+        mode = parts[-1].split(",")[0] if len(parts) == 3 else ""
+        if len(parts) != 3 or _MOUNTS.get(parts[1]) != mode or any(x in str(b) for x in FORBIDDEN_MOUNT_SUBSTR):
+            bad.append(f"effective bind mount is outside the policy: {str(b).split(':')[0]}")
+    for m in sub.get("mounts", []):
+        dst = m.get("destination")
+        if m.get("type") == "tmpfs":
+            continue
+        if dst not in _MOUNTS:
+            bad.append(f"unexpected mount at {dst}")
+        elif (dst == "/work") and m.get("rw") is not False:
+            bad.append("the source mount is writable in the effective configuration")
+    for dst, opts in (sub.get("tmpfs") or {}).items():
+        if "size=" not in str(opts):
+            bad.append(f"tmpfs {dst} has no size limit")
+    if pinned_id and sub.get("image_id") != pinned_id:
+        bad.append("the container image is not the pinned image")
+    return bad
+
+

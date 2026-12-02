@@ -21,6 +21,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import shutil
 import stat
@@ -106,8 +107,21 @@ def load_key(path: Optional[str] = None) -> Optional[bytes]:
     path = path or os.environ.get("SDI_EVIDENCE_KEY_FILE")
     if not path:
         return None
-    with open(path, "rb") as fh:
-        k = fh.read().strip()
+    # R-key: a signing key that others can read or replace is not a trust anchor. Refuse symlinks, non-regular files, group/other
+    # access and files owned by someone else (root may read any key).
+    try:
+        st = os.lstat(path)
+    except OSError as e:
+        raise PermissionError(f"evidence key file is not readable: {e.strerror}")
+    if not stat.S_ISREG(st.st_mode):
+        raise PermissionError("evidence key file must be a regular file, not a symlink or special file")
+    if st.st_mode & 0o077:
+        raise PermissionError("evidence key file must not be accessible to group or others (chmod 600)")
+    if hasattr(os, "getuid") and os.getuid() != 0 and st.st_uid != os.getuid():
+        raise PermissionError("evidence key file must be owned by the current user")
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    with os.fdopen(fd, "rb") as fh:
+        k = fh.read(4096).strip()
     return k if len(k) >= 16 else None
 
 
@@ -153,7 +167,10 @@ def validate_request(req: Request, repo: str) -> List[str]:
 
 MAX_SNAPSHOT_FILES = 50000
 # A mount point inside the container, not a host temp path. Bandit B108 is a documented false positive here (ADR 0001).
-CONTAINER_TMPFS = "/tmp:rw,size=64m"  # nosec B108
+CONTAINER_TMPFS = "/tmp:rw,noexec,nosuid,size=64m"  # nosec B108
+SCRATCH_QUOTA = 32 << 20
+FSIZE_LIMIT = 8 << 20
+_PIN_RE = re.compile(r"^(?:[A-Za-z0-9._/:-]+@)?(sha256:[0-9a-f]{64})$")
 
 
 def snapshot_tree(src: str, dst: str, readable_by_others: bool = False) -> List[str]:
@@ -204,7 +221,7 @@ def _docker_argv(sb: Sandbox, src: str, argv: List[str], name: str, scratch: Opt
     return [sb.binary, "run", "--rm", "--pull", "never", "--name", name, "--network", "none", "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges", "--pids-limit", "128", "--memory", "512m", "--cpus", "1",
             "--read-only", "--tmpfs", CONTAINER_TMPFS, "-u", f"{uid or 65534}:{uid or 65534}", "-e", "HOME=/tmp",
-            "-v", f"{src}:/work:ro"] + (["-v", f"{scratch}:/scratch:rw"] if scratch else []) + ["-w", "/work", sb.image] + argv
+            "--ulimit", f"fsize={FSIZE_LIMIT}:{FSIZE_LIMIT}", "-v", f"{src}:/work:ro"] + (["-v", f"{scratch}:/scratch:rw"] if scratch else []) + ["-w", "/work", sb.image] + argv
 
 
 def _store_check(store: str, repo: str) -> Optional[str]:
@@ -214,8 +231,22 @@ def _store_check(store: str, repo: str) -> Optional[str]:
     return None
 
 
+def _inspect_image(sb: Sandbox, ref: str):
+    """(Id, repo digests) of a local image, or None. Never pulls."""
+    p = subprocess.run([sb.binary, "image", "inspect", "--format", "{{.Id}} {{json .RepoDigests}}", ref], capture_output=True, text=True, timeout=30)
+    if p.returncode != 0:
+        return None
+    iid, _, rd = p.stdout.strip().partition(" ")
+    try:
+        digests = json.loads(rd) if rd else []
+    except ValueError:
+        digests = []
+    return iid, [str(d) for d in digests or []]
+
+
 def run_reproduction(req: Request, repo: str, store: str, run_id: str, sandbox: Optional[Sandbox] = None,
-                     timeout: int = 120, key: Optional[bytes] = None, profile: str = "strict") -> Dict:
+                     timeout: int = 120, key: Optional[bytes] = None, profile: str = "strict",
+                     approved_digests: Optional[List[str]] = None) -> Dict:
     """Run the proposed test in a read-only Docker sandbox and write an evidence record. Fails closed:
     when Docker is unusable nothing is executed and the record says so (execution_status != completed)."""
     repo = os.path.realpath(repo)
@@ -251,8 +282,26 @@ def run_reproduction(req: Request, repo: str, store: str, run_id: str, sandbox: 
     try:
         dst = os.path.join(snap, "src")
         rec["snapshot_excluded"] = snapshot_tree(repo, dst, readable_by_others=(os.getuid() == 0 if hasattr(os, "getuid") else False))
-        have = subprocess.run([sb.binary, "image", "inspect", "--format", "{{.Id}}", sb.image], capture_output=True, text=True, timeout=30)
-        if have.returncode != 0:  # never pull implicitly while running target code: the operator pulls (and ideally pins) the image first
+        have = _inspect_image(sb, sb.image)
+        rec["container_image_pinned"] = False
+        if profile == "strict":
+            # R-10: strict executes an immutable reference only (name@sha256:... or sha256:<image id>) whose digest the operator approved
+            # in advance. A tag is never executed, and a digest recorded after the fact is not a pin.
+            m = _PIN_RE.match(sb.image)
+            if not m:
+                rec["execution_status"] = "runner_unavailable"
+                rec["note"] = "strict profile: the image must be referenced by digest (name@sha256:<digest> or sha256:<image id>), not by tag; nothing was executed"
+                return _write(rec, store, key)
+            if m.group(1) not in set(approved_digests or []):
+                rec["execution_status"] = "runner_unavailable"
+                rec["note"] = "strict profile: the image digest is not in the approved list; nothing was executed and nothing was pulled"
+                return _write(rec, store, key)
+            if have is not None and m.group(1) != have[0] and not any(d.endswith("@" + m.group(1)) for d in have[1]):
+                have = None  # present locally under that name but not with that digest
+            if have is not None:
+                rec.update({"container_image_pinned": True, "container_image_ref": sb.image, "pinned_digest": m.group(1),
+                            "container_image_repo_digests": have[1]})
+        if have is None:  # never pull implicitly while running target code: the operator pulls (and ideally pins) the image first
             rec["execution_status"] = "runner_unavailable"
             rec["note"] = f"image {sb.image} is not present locally and the runner never pulls images implicitly; pull it first (`docker pull`), ideally by digest; nothing was executed"
             return _write(rec, store, key)
@@ -267,8 +316,28 @@ def run_reproduction(req: Request, repo: str, store: str, run_id: str, sandbox: 
             rec["execution_status"] = "runner_unavailable"
             rec["note"] = "sandbox command line failed the execution-profile lint; nothing was executed"
             return _write(rec, store, key)
+        # R-09: create the container without starting it, read back what the daemon will actually apply, and only then start it
+        mk = subprocess.run([cmd[0], "create"] + cmd[2:], capture_output=True, text=True, timeout=60)
+        if mk.returncode != 0:
+            rec["execution_status"] = "runner_unavailable"
+            rec["note"] = "the container could not be created; nothing was executed"
+            return _write(rec, store, key)
+        try:
+            ins = subprocess.run([cmd[0], "inspect", name], capture_output=True, text=True, timeout=30)
+            sub = X.effective_subset(json.loads(ins.stdout)) if ins.returncode == 0 else {}
+        except ValueError:
+            sub = {}
+        pin_id = have[0] if (profile == "strict" and have) else ""
+        eff = X.effective_failures(sub, pin_id)
+        rec["sandbox_validation"].update({"effective_config": sub, "effective_failures": eff})
+        if eff:
+            subprocess.run([cmd[0], "rm", "-f", name], capture_output=True, timeout=30)
+            rec["execution_status"] = "runner_unavailable"
+            rec["note"] = "the effective container configuration violates the execution policy (" + "; ".join(eff)[:200] + "); nothing was executed"
+            return _write(rec, store, key)
         if profile == "strict":
-            ok, why_p, res = X.probe_sandbox(prefix, [])
+            pre = list(prefix); pre[pre.index("--name") + 1] = name + "-probe"  # the real container already owns `name`
+            ok, why_p, res = X.probe_sandbox(pre, [])
             rec["sandbox_validation"].update({"probe_ok": ok, "probe": res, "probe_failures": why_p})
             if not ok:
                 rec["execution_status"] = "runner_unavailable"
@@ -278,20 +347,26 @@ def run_reproduction(req: Request, repo: str, store: str, run_id: str, sandbox: 
                           "source_mount": "ro", "env": "allowlist:HOME only", "argv": [c for c in cmd[: cmd.index("-v")]]}
         rec["started_at"] = _now()
         out = err = b""
-        rc, out, err, timed, truncated = X.run_bounded(cmd, timeout, MAX_OUTPUT)
+        qinfo: Dict = {}
+        rc, out, err, timed, truncated = X.run_bounded([cmd[0], "start", "-a", name], timeout, MAX_OUTPUT, watch_dir=scratch, watch_max_bytes=SCRATCH_QUOTA, info=qinfo)
         rec["exit_status"], rec["timed_out"] = rc, timed
+        if qinfo.get("scratch_quota_exceeded"):
+            rec["scratch_quota_exceeded"] = True
         if truncated:
             rec["output_truncated"] = True
         if timed:  # the docker client dying does not stop the container: kill it by name as well
             subprocess.run([sb.binary, "kill", name], capture_output=True, timeout=30)
+        subprocess.run([sb.binary, "rm", "-f", name], capture_output=True, timeout=30)
         rec["completed_at"] = _now()
-        di = subprocess.run([sb.binary, "image", "inspect", "--format", "{{.Id}}", sb.image], capture_output=True, text=True, timeout=30)
-        rec["container_image_digest"] = di.stdout.strip() if di.returncode == 0 else ""
+        di = _inspect_image(sb, sb.image)
+        rec["container_image_digest"] = di[0] if di else ""
+        if profile == "strict" and (not di or di[0] != pin_id):
+            rec["container_image_pinned"] = False  # the image identity changed under the reference: do not vouch for it
         rec["runner_kind"] = "docker"
         rec["network_isolated"] = rec["filesystem_isolated"] = True
         rec["execution_status"] = "timed_out" if rec["timed_out"] else "completed"
         rec["observed_outcome"] = _observed(out, req.fingerprint)
-        exported, refused = X.safe_export(scratch, os.path.join(store, "artifacts", eid + ".files"))
+        exported, refused = X.safe_export(scratch, os.path.join(store, "artifacts", eid + ".files"), allow=X.EXPORT_ALLOW)
         rec["sandbox_validation"]["export_refused"] = refused
         for rel in exported:
             fp = os.path.join(store, "artifacts", eid + ".files", rel)
@@ -348,7 +423,18 @@ def approval_path(store: str, test_file_hash: str, fingerprint: str) -> str:
     return os.path.join(store, "approvals", hashlib.sha256((test_file_hash + "|" + fingerprint).encode()).hexdigest()[:40] + ".json")
 
 
-def _bind_invocation(run_metadata: str, invocation_id: str, discovered_invocation_id: str) -> Dict:
+def sign_run_metadata(path: str, key: bytes) -> None:
+    """Called by the trusted orchestrator after it writes its invocation log: adds an HMAC so the log is an authenticated record."""
+    with open(path, encoding="utf-8") as fh:
+        meta = json.load(fh)
+    meta.pop("signature", None)
+    meta["signature"] = sign(meta, key)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(meta, fh, indent=2, sort_keys=True)
+
+
+def _bind_invocation(run_metadata: str, invocation_id: str, discovered_invocation_id: str, key: Optional[bytes] = None,
+                     fingerprint: str = "", test_file_hash: str = "") -> Dict:
     """R-07: bind the reviewer identity to a real orchestrator invocation record. The approval is accepted only if `invocation_id` is a
     successful, non-simulated invocation in the run log, is not the discoverer's invocation, and is a validator/verifier role. The log
     is a plain file the orchestrator wrote: this stops a typed-in reviewer name, it does not stop someone who can rewrite the log."""
@@ -357,6 +443,8 @@ def _bind_invocation(run_metadata: str, invocation_id: str, discovered_invocatio
             meta = json.load(fh)
     except (OSError, ValueError):
         raise PermissionError("run metadata is unreadable")
+    if not key or not hmac.compare_digest(str(meta.get("signature", "")), sign(meta, key)):
+        raise PermissionError("run metadata is not an authenticated orchestrator record (missing or invalid signature)")
     inv = {str(e.get("invocation_id")): e for e in (meta.get("invocations") or []) if isinstance(e, dict) and e.get("invocation_id")}
     e = inv.get(invocation_id)
     if not invocation_id or e is None:
@@ -367,7 +455,10 @@ def _bind_invocation(run_metadata: str, invocation_id: str, discovered_invocatio
         raise PermissionError("the invocation was not a validator/verifier/critic role")
     if invocation_id == discovered_invocation_id or (discovered_invocation_id and discovered_invocation_id not in inv):
         raise PermissionError("the reviewer invocation must differ from the discoverer's and the latter must be in the run log")
-    return {"reviewer_invocation": {"invocation_id": invocation_id, "role": e.get("role"), "adapter": e.get("adapter"), "model": e.get("model"),
+    subj = e.get("subject") or {}
+    if not fingerprint or subj.get("fingerprint") != fingerprint or not test_file_hash or subj.get("test_file_hash") != test_file_hash:
+        raise PermissionError("the reviewer invocation is not bound to this finding fingerprint and this exact test file")
+    return {"reviewer_invocation": {"invocation_id": invocation_id, "subject": {"fingerprint": fingerprint, "test_file_hash": test_file_hash}, "role": e.get("role"), "adapter": e.get("adapter"), "model": e.get("model"),
             "output_sha256": e.get("output_sha256")}, "run_metadata_sha256": sha256_file(run_metadata)}
 
 
@@ -381,10 +472,10 @@ def create_approval(store: str, key: bytes, repo: str, run_id: str, fingerprint:
     bad = validate_request(Request("python", test_file, fingerprint), os.path.realpath(repo))
     if bad:
         raise PermissionError("; ".join(bad))
+    th = sha256_file(os.path.join(repo, test_file))
     binding = {}
     if run_metadata:
-        binding = _bind_invocation(run_metadata, invocation_id, discovered_invocation_id)
-    th = sha256_file(os.path.join(repo, test_file))
+        binding = _bind_invocation(run_metadata, invocation_id, discovered_invocation_id, key, fingerprint, th)
     rec = {"schema": APPROVAL_SCHEMA, **binding, "audit_run_id": run_id, "finding_fingerprint": fingerprint, "test_file": test_file,
            "test_file_hash": th, "commit_sha": git_head(os.path.realpath(repo)), "reviewer_id": reviewer_id, "discovered_by": discovered_by,
            "invocation_id": invocation_id, "approved_at": _now()}
@@ -394,7 +485,7 @@ def create_approval(store: str, key: bytes, repo: str, run_id: str, fingerprint:
     return rec
 
 
-def check_approval(store_real: str, rec: Dict, fingerprint: str, run_id: str, key: Optional[bytes]) -> List[str]:
+def check_approval(store_real: str, rec: Dict, fingerprint: str, run_id: str, key: Optional[bytes], strict_provenance: bool = False) -> List[str]:
     why: List[str] = []
     if not key:
         return ["a reviewed-assertion check needs the evidence key"]
@@ -416,6 +507,95 @@ def check_approval(store_real: str, rec: Dict, fingerprint: str, run_id: str, ke
             why.append(f"review approval does not match the evidence ({k})")
     if not str(a.get("reviewer_id", "")).strip() or a.get("reviewer_id") == a.get("discovered_by"):
         why.append("review approval has no independent reviewer identity")
+    if strict_provenance:
+        ri = a.get("reviewer_invocation")
+        if not isinstance(ri, dict) or not a.get("run_metadata_sha256"):
+            why.append("strict policy: review approval is not bound to an authenticated orchestrator invocation")
+        elif (ri.get("subject") or {}).get("fingerprint") != fingerprint or (ri.get("subject") or {}).get("test_file_hash") != rec.get("test_file_hash"):
+            why.append("review approval invocation is bound to a different finding or test")
+    return why
+
+
+# ---------------------------------------------------------------- assessment bindings
+# A signed evidence record says "this test showed a boundary violation for this finding". It does not say which standard
+# requirement that concerns. A separate, signed binding record names the standard, version, requirement, scope, expected outcome and
+# assessment, and pins the evidence record by the digest of its exact bytes. The evidence record is never modified. The only relation
+# this tool can establish is "violates": no evidence type here proves that a requirement was satisfied, so "satisfies" is refused.
+BINDING_SCHEMA = "sdi-assessment-binding/1"
+RELATIONS_SUPPORTED = ("violates",)
+_BIND_FIELDS = ("standard_id", "standard_version", "requirement_id", "scope", "expected_outcome", "relation", "assessment_id")
+
+
+def evidence_digest(store_real: str, evidence_id: str) -> str:
+    return sha256_file(os.path.join(store_real, evidence_id + ".json"))
+
+
+def binding_path(store: str, binding_id: str) -> str:
+    return os.path.join(store, "bindings", binding_id + ".json")
+
+
+def create_binding(store: str, key: bytes, evidence_id: str, run_id: str, **fields) -> Dict:
+    if not key:
+        raise PermissionError("assessment bindings must be signed: configure an evidence key")
+    if not isinstance(evidence_id, str) or not evidence_id.startswith("ev-") or not all(c.isalnum() or c == "-" for c in evidence_id):
+        raise PermissionError("evidence id is malformed")
+    for k in _BIND_FIELDS:
+        if not isinstance(fields.get(k), str) or not fields[k].strip():
+            raise PermissionError(f"{k} is required")
+    if fields["relation"] not in RELATIONS_SUPPORTED:
+        raise PermissionError("only relation 'violates' can be bound: verified evidence here shows a boundary violation and never proves that a requirement was satisfied")
+    store_real = os.path.realpath(store)
+    ep = os.path.join(store_real, evidence_id + ".json")
+    if os.path.islink(ep) or not os.path.isfile(ep):
+        raise PermissionError("evidence record not found in the trusted store")
+    with open(ep, encoding="utf-8") as fh:
+        er = json.load(fh)
+    if er.get("audit_run_id") != run_id:
+        raise PermissionError("evidence belongs to a different audit run")
+    rec = {"schema": BINDING_SCHEMA, "binding_id": "bind-" + os.urandom(8).hex(), "evidence_id": evidence_id, "evidence_digest": evidence_digest(store_real, evidence_id),
+           "audit_run_id": run_id, "finding_fingerprint": er.get("finding_fingerprint"), "observed_outcome": er.get("observed_outcome"),
+           **{k: fields[k] for k in _BIND_FIELDS}, "created_at": _now()}
+    rec["signature"] = sign(rec, key)
+    os.makedirs(os.path.join(store_real, "bindings"), mode=0o755, exist_ok=True)
+    _write_file(binding_path(store_real, rec["binding_id"]), json.dumps(rec, indent=2, sort_keys=True).encode())
+    return rec
+
+
+def check_binding(store: str, binding_id: str, evidence_id: str, run_id: str, key: Optional[bytes], expect: Dict) -> List[str]:
+    """Reject missing, unsigned, altered, mismatched, unrelated or replayed bindings. `expect` holds the values the consumer derives
+    itself from the assessment being checked (never from the reference): every _BIND_FIELDS entry."""
+    if not key:
+        return ["an assessment binding needs the evidence key"]
+    if not isinstance(binding_id, str) or not binding_id.startswith("bind-") or not all(c.isalnum() or c == "-" for c in binding_id):
+        return ["binding id is missing or malformed"]
+    store_real = os.path.realpath(store)
+    p = binding_path(store_real, binding_id)
+    if os.path.islink(p) or not os.path.isfile(p):
+        return ["no signed assessment binding exists for this reference"]
+    try:
+        with open(p, encoding="utf-8") as fh:
+            b = json.load(fh)
+    except (OSError, ValueError):
+        return ["assessment binding is not valid JSON"]
+    if not isinstance(b, dict) or b.get("schema") != BINDING_SCHEMA or b.get("binding_id") != binding_id:
+        return ["assessment binding has an unsupported schema or id"]
+    if not hmac.compare_digest(str(b.get("signature", "")), sign(b, key)):
+        return ["assessment binding signature does not verify"]
+    why: List[str] = []
+    if b.get("evidence_id") != evidence_id:
+        why.append("binding names a different evidence record")
+    if b.get("audit_run_id") != run_id:
+        why.append("binding belongs to a different audit run")
+    try:
+        if b.get("evidence_digest") != evidence_digest(store_real, evidence_id):
+            why.append("evidence record changed since it was bound")
+    except OSError:
+        why.append("evidence record could not be read")
+    for k in _BIND_FIELDS:
+        if b.get(k) != expect.get(k):
+            why.append(f"binding does not match the assessment ({k})")
+    if b.get("relation") not in RELATIONS_SUPPORTED:
+        why.append("binding relation is not supported")
     return why
 
 
@@ -460,6 +640,9 @@ def verify_evidence(evidence_id: str, store: str, repo: str, run_id: str, finger
     Nothing in the finding or candidate JSON is trusted: the record, hashes and artifacts are recomputed."""
     why: List[str] = []
     v = Verdict(False, why, str(evidence_id))
+    if strict:
+        # R-06/R-08: strict is the policy switch. It cannot be combined with a weaker review or evidence-use policy.
+        require_review = register = True
     if not isinstance(evidence_id, str) or not evidence_id.startswith("ev-") or not all(c.isalnum() or c == "-" for c in evidence_id):
         why.append("evidence id is missing or malformed")
         return v
@@ -525,6 +708,18 @@ def verify_evidence(evidence_id: str, store: str, repo: str, run_id: str, finger
             why.append("recorded sandbox command fails the lint: " + "; ".join(relint)[:120])
     elif rec["runner_kind"] == "docker":
         why.append("recorded sandbox command is missing, so isolation cannot be re-checked")
+    if strict or prof == "strict":
+        eff = (sv.get("effective_config") if isinstance(sv.get("effective_config"), dict) else {})
+        pin = rec.get("pinned_digest")
+        ids = [rec.get("container_image_digest")] + [str(d).split("@")[-1] for d in (rec.get("container_image_repo_digests") or [])]
+        for m in X.effective_failures(eff, rec.get("container_image_digest") or "~"):
+            why.append("effective container configuration: " + m)
+        if rec.get("container_image_pinned") is not True or not isinstance(pin, str) or not _PIN_RE.match("x@" + pin) or pin not in ids:
+            why.append("strict policy: the image was not executed by an immutable digest that matches the recorded identity")
+        elif not _PIN_RE.match(str(rec.get("container_image_ref", ""))) or not str(rec.get("container_image_ref", "")).endswith(pin):
+            why.append("strict policy: the executed image reference is not the pinned digest")
+        if rec.get("scratch_quota_exceeded"):
+            why.append("the scratch quota was exceeded")
     if rec["execution_status"] != "completed":
         why.append(f"execution did not complete (status: {rec['execution_status']})")
     if rec["timed_out"]:
@@ -583,7 +778,7 @@ def verify_evidence(evidence_id: str, store: str, repo: str, run_id: str, finger
     elif strict or key:
         why.append("a signed evidence record is required (strict policy or a configured key) and this one is unsigned")
     if require_review:
-        why.extend(check_approval(store_real, rec, fingerprint, run_id, key))
+        why.extend(check_approval(store_real, rec, fingerprint, run_id, key, strict_provenance=strict))
     if consumed is not None:
         if evidence_id in consumed:
             why.append("evidence record was already used for another finding (replay)")

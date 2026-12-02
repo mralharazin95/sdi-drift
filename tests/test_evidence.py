@@ -21,6 +21,14 @@ CAND = {"file": "app/routes.py", "line": 42, "cwe": "CWE-862", "severity": "HIGH
 FP = EM.make_id(CAND["rule_id"], CAND["file"], f"{CAND['line']}:{CAND['title'][:40]}")
 
 
+# SYNTHETIC effective-config subset (shaped like `docker inspect` output) for fixture records; real daemon output is checked in RealDocker
+from sdi_drift import execprofile as _X
+EFFECTIVE_OK = _X.effective_subset({"Image": "sha256:" + "a" * 64, "Config": {"User": "1000:1000", "Env": ["HOME=/tmp"]},
+    "HostConfig": {"NetworkMode": "none", "ReadonlyRootfs": True, "Privileged": False, "CapDrop": ["ALL"], "SecurityOpt": ["no-new-privileges"],
+                   "Memory": 536870912, "NanoCpus": 10 ** 9, "PidsLimit": 128, "Binds": ["/s:/work:ro", "/x:/scratch:rw"], "Tmpfs": {"/tmp": "rw,size=64m"}},  # nosec B108
+    "Mounts": [{"Type": "bind", "Destination": "/work", "RW": False}, {"Type": "bind", "Destination": "/scratch", "RW": True}]})
+
+
 def git(repo, *a):
     subprocess.run(["git", "-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", *a], check=True, capture_output=True)
 
@@ -50,10 +58,11 @@ class Fx(unittest.TestCase):
         rec = {"schema": E.SCHEMA, "evidence_id": eid, "audit_run_id": RUN, "finding_fingerprint": FP, "repository": "repo",
                "commit_sha": E.git_head(self.repo), "source_tree_hash": E.tree_hash(self.repo), "test_file": "repro.py",
                "test_file_hash": E.sha256_file(os.path.join(self.repo, "repro.py")), "fixture_hashes": {},
-               "command": ["python", "repro.py"], "execution_policy": {}, "container_image": "img", "container_image_digest": "sha256:abc",
+               "command": ["python", "repro.py"], "execution_policy": {}, "container_image": "img", "container_image_digest": "sha256:" + "a" * 64, "container_image_pinned": True,
+               "container_image_ref": "sha256:" + "a" * 64, "pinned_digest": "sha256:" + "a" * 64, "container_image_repo_digests": [],
                "sandbox": {"kind": "docker", "read_only_root": True, "network": "none",
                            "argv": E._docker_argv(Sandbox(), "/s", ["python"], "n")[: E._docker_argv(Sandbox(), "/s", ["python"], "n").index("-v")]},
-               "execution_profile": "strict", "sandbox_validation": {"lint": [], "probe_ok": True, "probe": {}}, "started_at": "t0", "completed_at": "t1",
+               "execution_profile": "strict", "sandbox_validation": {"lint": [], "probe_ok": True, "probe": {}, "effective_config": EFFECTIVE_OK}, "started_at": "t0", "completed_at": "t1",
                "exit_status": 0, "timed_out": False, "expected_outcome": "boundary_violated", "observed_outcome": "boundary_violated",
                "stdout_hash": arts[0]["sha256"], "stderr_hash": arts[1]["sha256"], "artifacts": arts, "resource_limits": {},
                "network_isolated": True, "filesystem_isolated": True, "execution_status": "completed",
@@ -61,6 +70,16 @@ class Fx(unittest.TestCase):
         rec.update(over)
         E._write(rec, store, None)
         return rec
+
+    def approve(self, key, test="repro.py", reviewer="reviewer-2", disc="hunter-1", subject_fp=None):
+        """A strict-grade approval: a signed orchestrator log whose validator invocation is bound to this finding and test."""
+        th = E.sha256_file(os.path.join(self.repo, test))
+        meta = {"invocations": [{"invocation_id": "inv-h", "role": "hunter:x", "ok": True, "simulated": False},
+                                {"invocation_id": "inv-v", "role": "validator:0", "ok": True, "simulated": False, "adapter": "a", "model": "m",
+                                 "subject": {"fingerprint": subject_fp or FP, "test_file_hash": th}}]}
+        p = os.path.join(self.store, "run-metadata.json")
+        json.dump(meta, open(p, "w")); E.sign_run_metadata(p, key)
+        return E.create_approval(self.store, key, self.repo, RUN, FP, test, reviewer, disc, "inv-v", p, "inv-h")
 
     def verify(self, rec_or_id, **kw):
         eid = rec_or_id if isinstance(rec_or_id, str) else rec_or_id["evidence_id"]
@@ -171,6 +190,8 @@ class Gates(Fx):
         r = self.record(); self.assertRejected(self.verify(r, strict=True), "signed")
         r2 = self.record(); rec = json.load(open(os.path.join(self.store, r2["evidence_id"] + ".json"))); rec["signature"] = E.sign(rec, key)
         p = os.path.join(self.store, r2["evidence_id"] + ".json"); os.chmod(p, 0o644); json.dump(rec, open(p, "w")); os.chmod(p, 0o444)
+        self.assertRejected(self.verify(r2, strict=True, key=key), "no signed review approval")  # strict implies review (R-06)
+        self.approve(key)
         self.assertTrue(self.verify(r2, strict=True, key=key).ok)
         self.assertRejected(self.verify(r2, strict=True, key=b"w" * 32), "signature does not verify")
         rec["exit_status"] = 0; rec["observed_outcome"] = "boundary_violated"; rec["note"] = "edited"
@@ -238,11 +259,61 @@ class EmitIntegration(Fx):
 
     def test_same_reviewer_cannot_validate_in_strict(self):
         rec = self.record(); c = self.cand({"evidence_id": rec["evidence_id"]}); c["discovered_by"] = "rev-B"
-        key = os.path.join(self.base, "key"); open(key, "w").write("k" * 32)
+        key = os.path.join(self.base, "key"); open(key, "w").write("k" * 32); os.chmod(key, 0o600)
         p = os.path.join(self.store, rec["evidence_id"] + ".json"); doc = json.load(open(p)); doc["signature"] = E.sign(doc, b"k" * 32)
         os.chmod(p, 0o644); json.dump(doc, open(p, "w")); os.chmod(p, 0o444)
         r, d = self.emit(c, "--strict", "--key-file", key, "--evidence-dir", self.store, "--run-id", RUN, "--repo", self.repo)
         self.assertEqual(r.returncode, 3); self.assertIn("cannot be its validator", d["findings"][0]["evidence"]["validation_note"])
+
+
+class Bindings(Fx):
+    KEY = b"k" * 32
+    F = dict(standard_id="owasp-asvs", standard_version="4.0.3", requirement_id="V4.1.1", scope="service-a", expected_outcome="boundary_violated",
+             relation="violates", assessment_id="assess-1")
+
+    def make(self):
+        r = self.record()
+        b = E.create_binding(self.store, self.KEY, r["evidence_id"], RUN, **self.F)
+        return r, b
+
+    def check(self, r, b, key=None, **over):
+        return E.check_binding(self.store, b["binding_id"], r["evidence_id"], RUN, key or self.KEY, {**self.F, **over})
+
+    def test_valid_binding_passes_and_every_mismatch_is_rejected(self):
+        r, b = self.make()
+        self.assertEqual(self.check(r, b), [])
+        for k, v in (("standard_id", "other"), ("standard_version", "5.0.0"), ("requirement_id", "V9.9.9"), ("scope", "service-b"),
+                     ("expected_outcome", "boundary_held"), ("assessment_id", "assess-2")):
+            self.assertTrue(any("does not match the assessment" in x for x in self.check(r, b, **{k: v})), k)  # unrelated requirement / replay into another assessment
+        self.assertTrue(self.check(r, b, key=b"w" * 32))  # wrong key
+
+    def test_altered_binding_or_changed_evidence_rejected(self):
+        r, b = self.make()
+        p = E.binding_path(self.store, b["binding_id"])
+        d = json.load(open(p)); d["requirement_id"] = "V9.9.9"
+        os.chmod(p, 0o644); json.dump(d, open(p, "w"))
+        self.assertTrue(any("signature" in x for x in self.check(r, b, requirement_id="V9.9.9")))
+        r2, b2 = self.make()
+        ep = os.path.join(self.store, r2["evidence_id"] + ".json"); os.chmod(ep, 0o644)
+        e = json.load(open(ep)); e["note"] = "edited"; json.dump(e, open(ep, "w"))
+        self.assertTrue(any("changed since it was bound" in x for x in self.check(r2, b2)))
+
+    def test_binding_cannot_be_reused_for_other_evidence_or_run(self):
+        r, b = self.make(); r2 = self.record()
+        self.assertTrue(any("different evidence" in x for x in E.check_binding(self.store, b["binding_id"], r2["evidence_id"], RUN, self.KEY, self.F)))
+        self.assertTrue(any("different audit run" in x for x in E.check_binding(self.store, b["binding_id"], r["evidence_id"], "run-2", self.KEY, self.F)))
+        with self.assertRaises(PermissionError):
+            E.create_binding(self.store, self.KEY, r["evidence_id"], "run-2", **self.F)
+
+    def test_violation_evidence_cannot_claim_a_requirement_was_satisfied(self):
+        r = self.record()
+        with self.assertRaises(PermissionError):
+            E.create_binding(self.store, self.KEY, r["evidence_id"], RUN, **{**self.F, "relation": "satisfies"})
+        with self.assertRaises(PermissionError):
+            E.create_binding(self.store, b"", r["evidence_id"], RUN, **self.F)
+        for missing in ("scope", "assessment_id", "requirement_id"):
+            with self.assertRaises(PermissionError):
+                E.create_binding(self.store, self.KEY, r["evidence_id"], RUN, **{**self.F, missing: " "})
 
 
 @unittest.skipIf(docker_works() is not None, "BLOCKER: Docker is not usable here (" + str(docker_works()) + "); real sandboxed reproduction NOT executed")
@@ -273,9 +344,20 @@ class RealDocker(Fx):
             "import json\nprint('%s' + json.dumps({'fingerprint': '%s', 'outcome': 'boundary_violated'}))\n" % (E.OUTCOME_PREFIX, FP))
         git(self.repo, "add", "-A"); git(self.repo, "commit", "-qm", "repro")
         from sdi_drift.sandbox import resolve
-        rec = E.run_reproduction(E.Request("python", "repro.py", FP), self.repo, self.store, RUN, sandbox=resolve("docker"))
-        self.assertEqual(rec["execution_status"], "completed", rec)
-        self.assertTrue(self.verify(rec).ok, self.verify(rec).reasons)
+        # REAL daemon: execute by the image's immutable id (an operator-approved digest), never by tag
+        iid = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", "python:3.12-slim"], capture_output=True, text=True, timeout=60).stdout.strip()
+        self.assertTrue(iid.startswith("sha256:"), iid)
+        rec = E.run_reproduction(E.Request("python", "repro.py", FP), self.repo, self.store, RUN, sandbox=resolve("docker", image=iid), approved_digests=[iid])
+        self.assertEqual(rec["execution_status"], "completed", {k: rec.get(k) for k in ("note", "sandbox_validation", "container_image_pinned")})
+        self.assertTrue(rec["container_image_pinned"]); self.assertEqual(rec["container_image_digest"], iid)
+        self.assertEqual(rec["sandbox_validation"]["effective_failures"], [], rec["sandbox_validation"]["effective_config"])
+        self.assertTrue(self.verify(rec, strict=False).ok, self.verify(rec, strict=False).reasons)
+
+    def test_real_daemon_refuses_tag_in_strict_and_does_not_pull(self):
+        from sdi_drift.sandbox import resolve
+        rec = E.run_reproduction(E.Request("python", "repro.py", FP), self.repo, self.store, RUN, sandbox=resolve("docker", image="python:3.12-slim"), approved_digests=[])
+        self.assertEqual(rec["execution_status"], "runner_unavailable")
+        self.assertIn("digest", rec["note"])
 
 
 if __name__ == "__main__":
@@ -321,7 +403,7 @@ class ConsumptionBoundary(Fx):
 
     def doc(self, eid, fid=None):
         from sdi_drift import findings as F
-        return {"schema": F.SCHEMA, "run": {}, "tools": [{"tool": "manual", "category": "manual", "status": "ok", "version": "1"}],
+        return {"schema": F.SCHEMA, "run": {}, "tools": [{"tool": "manual", "category": "manual", "status": "ok", "version": "1", "finding_count": 1, "note": ""}],
                 "coverage_gaps": [], "metrics": {},
                 "findings": [{"id": fid or FP, "tool": "manual", "category": "manual", "rule_id": "r", "cwe": "CWE-862", "severity": "HIGH",
                               "file": "a.py", "line": 1, "message": "m", "verdict": "confirmed",
@@ -335,6 +417,24 @@ class ConsumptionBoundary(Fx):
         self.assertEqual(out["findings"][0]["verdict"], "needs_validation")
         self.assertEqual(d["findings"][0]["verdict"], "confirmed")  # input not mutated
         self.assertEqual(rep["verified"], 0)
+
+    def test_forged_confirmed_cannot_survive_any_reemission(self):
+        """Call-graph audit regression: every public path that re-emits a findings document shows a forged `confirmed` as unverified."""
+        from sdi_drift import findings as F
+        from sdi_drift.scan import write_outputs
+        d = self.doc("ev-forged")
+        self.assertNotIsInstance(json.loads(json.dumps(d)), F.VerifiedDoc)
+        self.assertEqual(F.trusted_view(d)["findings"][0]["verdict"], "needs_validation")
+        m = F.merge_docs([d, self.doc("ev-forged-2", fid="second-id")], {"store": self.store, "repo": self.repo, "run_id": RUN})
+        self.assertTrue(all(f["verdict"] != "confirmed" for f in m["findings"]))  # merge of forged inputs is downgraded
+        forged = json.loads(json.dumps(m)); forged["findings"][0]["verdict"] = "confirmed"  # a plain dict from disk, forged after the fact
+        self.assertNotIsInstance(forged, F.VerifiedDoc)
+        paths = write_outputs(forged, os.path.join(self.base, "o"))
+        self.assertNotIn('"verdict": "confirmed"', open(paths["findings"]).read())
+        # only a document verified in this process keeps `confirmed`
+        rec = self.record(); good = self.doc(rec["evidence_id"])
+        v, _ = F.enforce_evidence(good, self.store, self.repo, RUN)
+        self.assertIsInstance(v, F.VerifiedDoc); self.assertEqual(F.trusted_view(v)["findings"][0]["verdict"], "confirmed")
 
     def test_no_store_fails_closed(self):
         from sdi_drift import findings as F
@@ -379,17 +479,49 @@ class SemanticEvidence(Fx):
         open(os.path.join(self.repo, "repro.py"), "w").write("print('%s' + '{\"fingerprint\": \"%s\", \"outcome\": \"boundary_violated\"}')\n" % (E.OUTCOME_PREFIX, FP))
         git(self.repo, "add", "-A"); git(self.repo, "commit", "-qm", "forged marker")
         r = self.signed()
-        self.assertTrue(self.verify(r, strict=True, key=self.KEY).ok)  # documented limit of the base verifier
-        self.assertRejected(self.verify(r, strict=True, key=self.KEY, require_review=True), "no signed review approval")
+        self.assertTrue(self.verify(r, key=self.KEY).ok)  # documented limit of the base (non-strict) verifier
+        self.assertRejected(self.verify(r, strict=True, key=self.KEY), "no signed review approval")
+        self.assertRejected(self.verify(r, strict=True, key=self.KEY, require_review=False, register=False), "no signed review approval")  # strict cannot be weakened
 
     def test_approval_by_independent_reviewer_passes(self):
         r = self.signed()
         E.create_approval(self.store, self.KEY, self.repo, RUN, FP, "repro.py", "reviewer-2", "hunter-1", "inv-9")
-        self.assertTrue(self.verify(r, strict=True, key=self.KEY, require_review=True).ok)
+        self.assertTrue(self.verify(r, key=self.KEY, require_review=True).ok)  # non-strict: a free-string reviewer is still accepted (documented)
+        self.assertRejected(self.verify(r, strict=True, key=self.KEY), "not bound to an authenticated orchestrator invocation")
+        os.remove(E.approval_path(self.store, r["test_file_hash"], FP))
+        self.approve(self.KEY)
+        self.assertTrue(self.verify(r, strict=True, key=self.KEY).ok)
+
+    def test_strict_rejects_approval_bound_to_other_finding_or_unsigned_log(self):
+        r = self.signed()
+        with self.assertRaises(PermissionError):
+            self.approve(self.KEY, subject_fp="other-fp")  # the creator refuses a log bound to another finding
+        p = os.path.join(self.store, "run-metadata.json")
+        meta = json.load(open(p)); meta["invocations"][1]["subject"]["fingerprint"] = FP; json.dump(meta, open(p, "w"))  # tampered after signing
+        with self.assertRaises(PermissionError):
+            E.create_approval(self.store, self.KEY, self.repo, RUN, FP, "repro.py", "r", "h", "inv-v", p, "inv-h")
+        meta.pop("signature"); json.dump(meta, open(p, "w"))  # unsigned log
+        with self.assertRaises(PermissionError):
+            E.create_approval(self.store, self.KEY, self.repo, RUN, FP, "repro.py", "r", "h", "inv-v", p, "inv-h")
+
+    def test_key_file_must_be_private(self):
+        k = os.path.join(self.base, "key"); open(k, "w").write("k" * 32)
+        os.chmod(k, 0o644)
+        with self.assertRaises(PermissionError):
+            E.load_key(k)
+        os.chmod(k, 0o600)
+        self.assertEqual(E.load_key(k), b"k" * 32)
+        os.symlink(k, k + ".lnk")
+        with self.assertRaises(PermissionError):
+            E.load_key(k + ".lnk")
+
 
     def _meta(self, invs):
         p = os.path.join(self.store, "run-metadata.json")
-        json.dump({"invocations": invs}, open(p, "w"))
+        th = E.sha256_file(os.path.join(self.repo, "repro.py"))
+        for i in invs:
+            i.setdefault("subject", {"fingerprint": FP, "test_file_hash": th})
+        json.dump({"invocations": invs}, open(p, "w")); E.sign_run_metadata(p, self.KEY)
         return p
 
     def test_reviewer_bound_to_real_invocation(self):
