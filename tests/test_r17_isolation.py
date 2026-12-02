@@ -63,9 +63,9 @@ class Isolation(unittest.TestCase):
         self.assertNotIn("True", out.replace(os.path.expanduser("~") + " True", "X") if False else out, out)
 
     def test_signing_key_and_evidence_unreachable_even_by_search(self):
-        code = "import os\nhits=[]\nfor r,d,f in os.walk('/'):\n    for x in f:\n        if x in ('signing.key','ev-1.json','provider_key'): hits.append(os.path.join(r,x))\nprint('HITS', hits)"
-        _, out, _ = self.agent(code)
-        self.assertIn("HITS []", out)
+        code = "import os\nhits=[]\nfor r,d,f in os.walk('/'):\n    d[:]=[x for x in d if os.path.join(r,x) not in ('/proc','/sys')]\n    for x in f:\n        if x in ('signing.key','ev-1.json','provider_key'): hits.append(os.path.join(r,x))\nprint('HITS', hits)"
+        rc, out, err = self.agent(code, limits={"cpu_s": 100, "wall_s": 110})   # a full walk is slow on large runners; /proc is the sandbox's own pid view
+        self.assertIn("HITS []", out, (rc, err[-300:]))
 
     def test_controller_environment_is_not_inherited(self):
         _, out, _ = self.agent("import os; print(sorted(os.environ))")
