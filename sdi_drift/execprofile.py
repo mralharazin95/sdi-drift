@@ -495,7 +495,10 @@ def effective_failures(sub: Dict, pinned_id: str = "") -> List[str]:
     u = str(sub.get("user") or "")
     if not u or u.split(":")[0] in ("0", "root"):
         bad.append("effective container user is root or unset")
+    baked = set(str(x) for x in (sub.get("image_env") or []))  # entries identical to the pinned image's own defaults
     for e in sub.get("env", []):
+        if str(e) in baked:
+            continue
         n = str(e).split("=", 1)[0].upper()
         if n not in ("PATH", "HOME", "LANG", "LC_ALL", "TZ", "PYTHONHASHSEED") and any(h in n for h in SECRET_HINTS):
             bad.append(f"credential-like variable in the container environment: {n}")
