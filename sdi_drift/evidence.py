@@ -151,11 +151,59 @@ def validate_request(req: Request, repo: str) -> List[str]:
 
 # ---------------------------------------------------------------- runner + collector
 
+MAX_SNAPSHOT_FILES = 50000
+# A mount point inside the container, not a host temp path. Bandit B108 is a documented false positive here (ADR 0001).
+CONTAINER_TMPFS = "/tmp:rw,size=64m"  # nosec B108
+
+
+def snapshot_tree(src: str, dst: str, readable_by_others: bool = False) -> List[str]:
+    """Copy `src` to `dst` without ever following a symlink. Only regular files and directories are copied; symlinks, hard-linked
+    files, sockets, devices and FIFOs are left out and returned as a list so the evidence record states what the sandbox did not see.
+    Modes are set on the new copies only (never on anything reachable through a link). Fails closed past MAX_SNAPSHOT_FILES."""
+    excluded: List[str] = []
+    count = 0
+    d_mode = stat.S_IRWXU | ((stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH) if readable_by_others else 0)
+    f_mode = stat.S_IRUSR | stat.S_IWUSR | ((stat.S_IRGRP | stat.S_IROTH) if readable_by_others else 0)
+    os.makedirs(dst, mode=0o700)
+    os.chmod(dst, d_mode)
+    stack = [("", )]
+    while stack:
+        (rel,) = stack.pop()
+        with os.scandir(os.path.join(src, rel) if rel else src) as it:
+            for e in sorted(it, key=lambda x: x.name):
+                r = os.path.join(rel, e.name) if rel else e.name
+                if r == ".git" or r.startswith(".git" + os.sep):
+                    continue
+                st = e.stat(follow_symlinks=False)
+                if stat.S_ISDIR(st.st_mode):
+                    os.mkdir(os.path.join(dst, r), 0o700)
+                    os.chmod(os.path.join(dst, r), d_mode)
+                    stack.append((r,))
+                elif stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
+                    count += 1
+                    if count > MAX_SNAPSHOT_FILES:
+                        raise PermissionError(f"source has more than {MAX_SNAPSHOT_FILES} files; refusing an incomplete snapshot")
+                    fd = os.open(os.path.join(src, r), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+                    try:
+                        if not stat.S_ISREG(os.fstat(fd).st_mode):
+                            excluded.append(r)
+                            continue
+                        out = os.open(os.path.join(dst, r), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                        with os.fdopen(out, "wb") as o, os.fdopen(fd, "rb", closefd=False) as i:
+                            shutil.copyfileobj(i, o)
+                    finally:
+                        os.close(fd)
+                    os.chmod(os.path.join(dst, r), f_mode)
+                else:
+                    excluded.append(r)
+    return excluded
+
+
 def _docker_argv(sb: Sandbox, src: str, argv: List[str], name: str, scratch: Optional[str] = None) -> List[str]:
     uid = os.getuid() if hasattr(os, "getuid") else 1000
     return [sb.binary, "run", "--rm", "--name", name, "--network", "none", "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges", "--pids-limit", "128", "--memory", "512m", "--cpus", "1",
-            "--read-only", "--tmpfs", "/tmp:rw,size=64m", "-u", f"{uid or 65534}:{uid or 65534}", "-e", "HOME=/tmp",
+            "--read-only", "--tmpfs", CONTAINER_TMPFS, "-u", f"{uid or 65534}:{uid or 65534}", "-e", "HOME=/tmp",
             "-v", f"{src}:/work:ro"] + (["-v", f"{scratch}:/scratch:rw"] if scratch else []) + ["-w", "/work", sb.image] + argv
 
 
@@ -202,14 +250,7 @@ def run_reproduction(req: Request, repo: str, store: str, run_id: str, sandbox: 
     snap = tempfile.mkdtemp(prefix="sdi-ev-src-")
     try:
         dst = os.path.join(snap, "src")
-        shutil.copytree(repo, dst, symlinks=True, ignore=shutil.ignore_patterns(".git"))
-        for d, _, files in os.walk(dst):  # make the snapshot readable by the container user
-            os.chmod(d, 0o755)
-            for f in files:
-                try:
-                    os.chmod(os.path.join(d, f), 0o644)
-                except OSError:
-                    pass
+        rec["snapshot_excluded"] = snapshot_tree(repo, dst, readable_by_others=(os.getuid() == 0 if hasattr(os, "getuid") else False))
         name = "sdi-ev-" + secrets.token_hex(6)
         scratch = os.path.join(snap, "scratch")
         os.makedirs(scratch, mode=0o700)
