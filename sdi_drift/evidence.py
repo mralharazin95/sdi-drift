@@ -407,8 +407,31 @@ class Verdict:
         return self.ok
 
 
+def _register_use(store_real: str, evidence_id: str, fingerprint: str) -> List[str]:
+    """Persistent, cross-process replay policy: the first successful verification binds a record to one finding fingerprint by creating
+    `consumed/<evidence_id>` exclusively (atomic, so two processes cannot both claim it). Re-verifying the same finding is fine;
+    presenting the record for a different finding is a replay."""
+    d = os.path.join(store_real, "consumed")
+    os.makedirs(d, mode=0o755, exist_ok=True)
+    p = os.path.join(d, evidence_id)
+    try:
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o444)
+    except FileExistsError:
+        try:
+            with open(p, "r", encoding="utf-8") as fh:
+                bound = fh.read().strip()
+        except OSError:
+            return ["replay registry entry could not be read"]
+        return [] if bound == fingerprint else ["evidence record is already bound to a different finding (replay across processes)"]
+    except OSError:
+        return ["replay registry is not writable"]
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(fingerprint)
+    return []
+
+
 def verify_evidence(evidence_id: str, store: str, repo: str, run_id: str, fingerprint: str, strict: bool = False,
-                    key: Optional[bytes] = None, consumed: Optional[set] = None, require_review: bool = False) -> Verdict:
+                    key: Optional[bytes] = None, consumed: Optional[set] = None, require_review: bool = False, register: bool = False) -> Verdict:
     """Deterministic, fail-closed check of one evidence record. Every failure adds a reason; any reason => not ok.
     Nothing in the finding or candidate JSON is trusted: the record, hashes and artifacts are recomputed."""
     why: List[str] = []
@@ -540,6 +563,8 @@ def verify_evidence(evidence_id: str, store: str, repo: str, run_id: str, finger
     if consumed is not None:
         if evidence_id in consumed:
             why.append("evidence record was already used for another finding (replay)")
+    if register and not why:
+        why.extend(_register_use(store_real, evidence_id, fingerprint))
     v.ok = not why
     if v.ok and consumed is not None:
         consumed.add(evidence_id)
