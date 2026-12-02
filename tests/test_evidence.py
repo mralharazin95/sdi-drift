@@ -75,7 +75,7 @@ class Fx(unittest.TestCase):
         """A strict-grade approval: a signed orchestrator log whose validator invocation is bound to this finding and test."""
         th = E.sha256_file(os.path.join(self.repo, test))
         meta = {"invocations": [{"invocation_id": "inv-h", "role": "hunter:x", "ok": True, "simulated": False},
-                                {"invocation_id": "inv-v", "role": "validator:0", "ok": True, "simulated": False, "adapter": "a", "model": "m",
+                                {"invocation_id": "inv-v", "role": "validator:0", "ok": True, "simulated": False, "adapter": "a", "model": "m", "review_verdict": "approve",
                                  "subject": {"fingerprint": subject_fp or FP, "test_file_hash": th}}]}
         p = os.path.join(self.store, "run-metadata.json")
         json.dump(meta, open(p, "w")); E.sign_run_metadata(p, key)
@@ -525,14 +525,15 @@ class SemanticEvidence(Fx):
         return p
 
     def test_reviewer_bound_to_real_invocation(self):
-        good = {"invocation_id": "inv-v", "role": "validator:x", "ok": True, "simulated": False, "adapter": "a", "model": "m"}
+        good = {"invocation_id": "inv-v", "role": "validator:x", "ok": True, "simulated": False, "adapter": "a", "model": "m", "review_verdict": "approve"}
         hunt = {"invocation_id": "inv-h", "role": "hunter:x", "ok": True, "simulated": False}
         m = self._meta([good, hunt])
         a = E.create_approval(self.store, self.KEY, self.repo, RUN, FP, "repro.py", "r", "h", "inv-v", m, "inv-h")
         self.assertEqual(a["reviewer_invocation"]["invocation_id"], "inv-v")
         for inv, disc, extra in (("inv-nope", "inv-h", {}), ("inv-h", "inv-h", {}), ("inv-v", "inv-missing", {}),
-                                 ("inv-s", "inv-h", {"invocation_id": "inv-s", "role": "validator:x", "ok": True, "simulated": True}),
-                                 ("inv-f", "inv-h", {"invocation_id": "inv-f", "role": "validator:x", "ok": False})):
+                                 ("inv-s", "inv-h", {"invocation_id": "inv-s", "role": "validator:x", "ok": True, "simulated": True, "review_verdict": "approve"}),
+                                 ("inv-f", "inv-h", {"invocation_id": "inv-f", "role": "validator:x", "ok": False, "review_verdict": "approve"}),
+                                 ("inv-r", "inv-h", {"invocation_id": "inv-r", "role": "validator:x", "ok": True, "simulated": False, "review_verdict": "reject"})):
             m = self._meta([good, hunt] + ([extra] if extra else []))
             with self.assertRaises(PermissionError, msg=inv):
                 E.create_approval(self.store, self.KEY, self.repo, RUN, FP, "repro.py", "r", "h", inv, m, disc)
