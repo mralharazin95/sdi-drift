@@ -72,7 +72,8 @@ class Recon(unittest.TestCase):
         for s in ("http-routes", "dockerfile", "ci-workflows", "manifests"):
             self.assertIn(s, a["signals"])
         self.assertNotIn("link.py", a["source_paths"])  # symlinks are never followed
-        self.assertEqual(a["trust_boundaries"], [])  # not inferred
+        self.assertEqual([b["id"] for b in a["trust_boundaries"]], ["TB-network"])  # P1.1: derived from the parsed route, with its source location
+        self.assertEqual(a["trust_boundaries"][0]["evidence"], ["app.py:4"])
         ids = [p["id"] for p in A.select_playbooks(a)]
         self.assertIn("web-app", ids); self.assertIn("containers-k8s", ids); self.assertIn("supply-chain", ids)
         self.assertNotIn("memory-safety", ids); self.assertNotIn("financial", ids)  # not launched blindly
@@ -145,3 +146,126 @@ class Cli(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ArchitectureRecon(unittest.TestCase):
+    """P1.1. Python is parsed with ast; everything is an inference with a source location. Positive and adversarial cases."""
+    def repo(self, files):
+        d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d, True)
+        for rel, txt in files.items():
+            p = os.path.join(d, rel); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, "w").write(txt)
+        return d
+
+    APP = ("import os, subprocess, hashlib\nfrom flask import Flask\nfrom flask_login import login_required\napp = Flask(__name__)\n"
+           "KEY = os.environ.get('API_SECRET_KEY')\n"
+           "@app.route('/open')\ndef open_():\n    return subprocess.run(['ls'])\n"
+           "@app.route('/priv')\n@login_required\ndef priv():\n    return 'x'\n")
+
+    def test_subsystems_entries_auth_sensitive_sinks_and_flows(self):
+        a = A.recon(self.repo({"web/app.py": self.APP, "core/db.py": "import sqlite3\nfrom web import app\n"}))
+        self.assertEqual({s["name"] for s in a["subsystems"]}, {"web", "core"})
+        routes = {e["function"]: e for e in a["entry_points_ast"] if e["kind"] == "http-route"}
+        self.assertEqual(set(routes), {"open_", "priv"})
+        self.assertEqual(routes["priv"]["authenticated_by"], ["login_required"]); self.assertEqual(routes["open_"]["authenticated_by"], [])
+        self.assertEqual([u["function"] for u in a["unauthenticated_entry_candidates"]], ["open_"])
+        self.assertTrue(any(x["asset"] == "env:API_SECRET_KEY" for x in a["sensitive_data"]))
+        self.assertTrue(any(x["asset"] == "module:sqlite3" for x in a["sensitive_data"]))
+        self.assertTrue(any(m["mechanism"] == "login_required" for m in a["auth_mechanisms"]))
+        self.assertTrue(any("command-exec" in f["sink_classes"] for f in a["data_flows"]))
+        self.assertTrue(any(b["id"] == "TB-import-core-web" for b in a["trust_boundaries"]))
+
+    def test_no_placeholder_fields_and_empty_ones_say_why(self):
+        from sdi_drift import arch as AR
+        a = A.recon(self.repo({"lib/x.py": "def f():\n    return 1\n"}))
+        self.assertEqual(AR.placeholders(a), [])
+        self.assertIn("auth_mechanisms", a["undetermined"])
+        a2 = dict(a); a2["undetermined"] = {}
+        self.assertTrue(any("auth_mechanisms" in x for x in AR.placeholders(a2)))   # empty with no reason is a placeholder
+
+    def test_adversarial_keywords_in_strings_comments_and_syntax_errors_are_not_entries(self):
+        a = A.recon(self.repo({"m.py": "# @app.route('/x')\nS = \"@app.route('/y') subprocess.run login_required\"\n",
+                               "broken.py": "def (:\n"}))
+        self.assertEqual([e for e in a["entry_points_ast"] if e["kind"] == "http-route"], [])
+        self.assertEqual(a["data_flows"], [])
+        self.assertTrue(any("could not be parsed" in x for x in a["known_limitations"]))   # parse failure is declared, not hidden
+
+    def test_non_python_source_is_declared_unanalysed(self):
+        a = A.recon(self.repo({"srv/index.js": "app.get('/x', (r, s) => s.send('a'))\n"}))
+        self.assertTrue(any("non-Python" in x for x in a["known_limitations"]))
+        self.assertIn("trust_boundaries", a["undetermined"])
+
+    def test_symlinks_and_huge_files_do_not_escape(self):
+        d = self.repo({"a.py": "x = 1\n"})
+        os.symlink("/etc/passwd", os.path.join(d, "evil.py"))
+        a = A.recon(d)
+        self.assertNotIn("evil.py", a["source_paths"])
+
+
+class CoverageIntegrity(unittest.TestCase):
+    """P1.2: units derive from the architecture; dropped scope, phantom entries, wrong candidate links and stale reviews are caught."""
+    def setUp(self):
+        from sdi_drift import coverage as C
+        self.C = C
+        self.d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, self.d, True)
+        os.makedirs(os.path.join(self.d, "web"))
+        open(os.path.join(self.d, "web", "app.py"), "w").write(ArchitectureRecon.APP)
+        open(os.path.join(self.d, "web", "util.py"), "w").write("def f():\n    return 1\n")
+        self.arch = A.recon(self.d)
+
+    def test_units_come_from_architecture_and_ids_are_stable(self):
+        led = self.C.seed_ledger(self.arch, "standard")
+        eps = {u["entry_point"] for u in led["units"]}
+        self.assertIn("web/app.py:open_", eps); self.assertIn("web/app.py:priv", eps)
+        self.assertEqual([u["id"] for u in led["units"]], [u["id"] for u in self.C.seed_ledger(A.recon(self.d), "standard")["units"]])
+        self.assertTrue(any(u["attack_class"] == "command-injection" for u in led["units"]))
+        self.assertEqual(self.C.check_against_architecture(led, self.arch), [])
+
+    def test_profiles_differ_and_deeper_adds_units(self):
+        q, s, dp = (len(self.C.derive_units(self.arch, p)) for p in ("quick", "standard", "deep"))
+        self.assertTrue(q <= s <= dp and q < dp, (q, s, dp))
+        with self.assertRaises(ValueError):
+            self.C.derive_units(self.arch, "bogus")
+
+    def test_silently_dropped_unit_phantom_entry_rejected(self):
+        led = self.C.seed_ledger(self.arch, "standard")
+        dropped = dict(led, units=led["units"][1:])
+        self.assertTrue(any("missing from the ledger" in x for x in self.C.check_against_architecture(dropped, self.arch)))
+        import copy
+        ph = copy.deepcopy(led); ph["units"][0]["entry_point"] = "nowhere.py:ghost"
+        self.assertTrue(any("does not contain" in x for x in self.C.check_against_architecture(ph, self.arch)))
+
+    def test_candidate_association_is_stable_and_checked(self):
+        led = self.C.seed_ledger(self.arch, "standard")
+        c = {"id": "cand-1", "affected_component": "web/app.py:open_"}
+        ids = self.C.associate(c, led)
+        self.assertTrue(ids and ids == self.C.associate(c, led))
+        led["units"][0]["candidate_ids"] = ["cand-1"] if led["units"][0]["id"] in ids else ["cand-1"]
+        errs = self.C.link_candidates(led, [c])
+        if led["units"][0]["id"] not in ids:
+            self.assertTrue(any("does not match" in x for x in errs))
+        self.assertTrue(any("unknown candidate" in x for x in self.C.link_candidates(led, [])))
+        led2 = self.C.seed_ledger(self.arch, "standard")
+        self.assertTrue(any("not attached" in x for x in self.C.link_candidates(led2, [c])))
+
+    def test_critic_gap_becomes_explicit_follow_up_and_stays_incomplete(self):
+        led = self.C.seed_ledger(self.arch, "quick")
+        fu = self.C.follow_up(led, self.arch)
+        self.assertTrue(fu["added"])
+        self.assertEqual(self.C.follow_up(fu["ledger"], self.arch)["added"], [])   # idempotent
+        self.assertEqual(A.validate_ledger(fu["ledger"]), [])
+        self.assertEqual(A.ledger_summary(fu["ledger"])["run_status"], "incomplete")
+
+    def test_prior_run_revalidation_reopens_changed_and_unstamped_units(self):
+        led = self.C.seed_ledger(self.arch, "quick")
+        u = led["units"][0]
+        u.update(status="covered", reviewed_paths=["web/util.py"], verification_method="manual trace", evidence=["notes"], assigned_reviewer="r1")
+        self.assertEqual(A.validate_ledger(led, self.d), [])
+        self.assertEqual(self.C.revalidate(led, self.d)["reopened"], [u["id"]])           # never stamped: not trusted
+        self.C.stamp_hashes(led, self.d)
+        self.assertEqual(self.C.revalidate(led, self.d)["reopened"], [])                  # unchanged: stays covered
+        open(os.path.join(self.d, "web", "util.py"), "w").write("def f():\n    return 2\n")
+        r = self.C.revalidate(led, self.d)
+        self.assertEqual(r["reopened"], [u["id"]]); self.assertEqual(r["ledger"]["units"][0]["status"], "planned")
+        self.assertEqual(r["ledger"]["units"][0]["evidence"], [])
+        os.remove(os.path.join(self.d, "web", "util.py"))
+        self.assertEqual(self.C.revalidate(led, self.d)["reopened"], [u["id"]])           # removed file

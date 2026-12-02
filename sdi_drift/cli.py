@@ -353,7 +353,14 @@ def _main(argv: Optional[List[str]] = None) -> int:
         print(f"valid ledger. run status: {summ['run_status']} ({summ['open_units']} open unit(s)); counts: {summ['counts']}")
         if a.architecture:
             with open(a.architecture, encoding="utf-8") as fh:
-                cr = AU.critic(led, json.load(fh))
+                arch_doc = json.load(fh)
+            cr = AU.critic(led, arch_doc)
+            from . import coverage as COV
+            if led.get("profile") in COV.PROFILE_RULES:
+                gaps = COV.check_against_architecture(led, arch_doc)
+                if gaps:
+                    print("INVALID against architecture:\n  " + "\n  ".join(gaps[:30]))
+                    return 3
             print(f"critic: {cr['unexamined_count']} source path(s) not examined, {len(cr['duplicate_units'])} duplicate unit group(s), {len(cr['thin_covered_claims'])} thin covered claim(s)")
         print(summ["note"])
         return 0

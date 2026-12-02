@@ -108,18 +108,20 @@ def recon(root: str, max_files: int = 5000) -> Dict:
                     elif re.search(r"if __name__ == .__main__.|argparse\.ArgumentParser|func main\(\)|public static void main", line):
                         entry_points.append({"file": rel, "line": i, "kind": "cli-or-main", "text": line.strip()[:120]})
     sig = {k: sorted(set(v))[:20] for k, v in sorted(signals.items())}
+    from . import arch as _arch
+    facts = _arch.build(root, files)
+    ep = entry_points[:200]
     return {
         "schema": ARCH_SCHEMA,
         "root": os.path.basename(os.path.realpath(root)),
-        "method": "static heuristics only (file names and regexes); not a verified architecture",
+        "method": "static analysis: Python parsed with ast, other languages regex hints; inferred, not a verified architecture",
         "file_count": len(files), "truncated": len(files) >= max_files,
         "languages": dict(sorted(langs.items(), key=lambda kv: -kv[1])),
         "signals": sig,
-        "entry_points": entry_points[:200],
-        "trust_boundaries": [], "data_flows": [], "auth_mechanisms": [], "authorization_mechanisms": [],
-        "sensitive_data": [], "known_limitations": [
-            "trust_boundaries, data_flows, auth and sensitive data are empty until a reviewer fills them; the tool does not infer them",
-            "signals are keyword matches and can be wrong in both directions"],
+        "entry_points": ep,
+        **facts,
+        "known_limitations": facts["analysis_limits"] + ["regex signals are keyword hints and can be wrong in both directions",
+                                                          "an empty field means nothing was found by this analysis; see `undetermined` for the reason"],
         "source_paths": [f for f in files if os.path.splitext(f)[1].lower() in LANGS],
     }
 
