@@ -64,7 +64,9 @@ jobs:
           mkdir -p "$HOME/bin"
           curl -sSL https://github.com/hadolint/hadolint/releases/download/v2.12.0/hadolint-Linux-x86_64 -o "$HOME/bin/hadolint"
           chmod +x "$HOME/bin/hadolint"
-          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b "$HOME/bin" v0.58.0
+          curl -sSfL https://github.com/aquasecurity/trivy/releases/download/v0.58.0/trivy_0.58.0_Linux-64bit.tar.gz | tar xz -C "$HOME/bin" trivy
+          hadolint --version
+          trivy --version
           echo "$HOME/bin" >> "$GITHUB_PATH"
       - name: official SARIF schema
         run: curl -sSL https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json -o "$RUNNER_TEMP/sarif-schema.json"
