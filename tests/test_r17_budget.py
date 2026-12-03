@@ -35,11 +35,15 @@ class Prov(http.server.BaseHTTPRequestHandler):
             return self._json(400, {"error": "bad"})
         if self.path == "/v1/hugeusage":
             return self._json(200, {"usage": {"input_tokens": 5000, "output_tokens": 5000}})
+        if self.path == "/v1/partial":                                        # stream that ends WITHOUT message_stop (interrupted)
+            self.send_response(200); self.end_headers()
+            self.wfile.write(b"data: " + json.dumps({"type": "message_start", "message": {"usage": {"input_tokens": 7, "output_tokens": 1}}}).encode() + b"\n\n")
+            return
         if self.path == "/v1/stream":
             self.send_response(200); self.end_headers()
             for ev in ({"type": "message_start", "message": {"usage": {"input_tokens": 70, "output_tokens": 1}}},
                        {"type": "content_block_delta", "delta": {"text": "x"}},
-                       {"type": "message_delta", "usage": {"output_tokens": 40}}):
+                       {"type": "message_delta", "usage": {"output_tokens": 40}}, {"type": "message_stop"}):
                 self.wfile.write(b"event: x\ndata: " + json.dumps(ev).encode() + b"\n\n"); self.wfile.flush()
             return
         self._json(404, {})

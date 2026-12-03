@@ -8,8 +8,9 @@
   "upstreams": {
     "provider": {
       "base": "https://api.anthropic.com", "allow_private": false, "auth_header": "x-api-key", "auth_prefix": "",
-      "secret_file": "/run/secrets/provider_key", "methods": ["POST"], "path_allow": ["/v1/messages"],
+      "secret_file": "/run/secrets/provider_key", "methods": ["POST"], "path_allow": ["/v1/messages", "/v1/messages/count_tokens"],
       "meter": {"provider": "anthropic", "cost_multiplier": 1.1, "bytes_per_token_floor": 2,
+                "count_tokens": {"path": "/v1/messages/count_tokens", "margin": 0.10, "overhead": 1000},
                 "models": {"claude-sonnet-5-5": {"input_per_mtok": 4.0, "output_per_mtok": 10.0}}}
     }
   }

@@ -17,7 +17,7 @@ DEFAULT_LIMITS = {"max_request_bytes": 1 << 20, "max_response_bytes": 8 << 20, "
                   "max_total_seconds": 3600}
 # Optional, REQUIRED as a group when any upstream has a "meter": provider-aware token and money enforcement (NEW-16).
 METER_LIMITS = ("max_total_tokens", "max_total_usd", "max_invocations", "max_tokens_per_call")
-DROP = {"authorization", "host", "cookie", "proxy-authorization", "connection", "keep-alive", "transfer-encoding", "content-length", "x-api-key", "te", "upgrade"}
+DROP = {"authorization", "host", "cookie", "proxy-authorization", "connection", "keep-alive", "transfer-encoding", "content-length", "x-api-key", "te", "upgrade", "anthropic-beta", "openai-beta"}   # beta headers can switch on billable features: never forwarded
 
 
 def load_policy(path):
@@ -67,7 +67,15 @@ def _load_meter(name, m):
     bpt = m.get("bytes_per_token_floor", 2)
     if not isinstance(mult, (int, float)) or mult < 1 or not isinstance(bpt, (int, float)) or bpt <= 0:
         raise ValueError("bad meter parameters for " + name)
-    return {"provider": m["provider"], "models": m["models"], "mult": float(mult), "bpt": float(bpt)}
+    ct = m.get("count_tokens")
+    if ct is not None:
+        if m["provider"] != "anthropic" or not isinstance(ct.get("path"), str) or not ct["path"].startswith("/"):
+            raise ValueError("bad count_tokens for " + name)
+        margin, over = ct.get("margin", 0.10), ct.get("overhead", 1000)
+        if not isinstance(margin, (int, float)) or margin < 0 or not isinstance(over, int) or over < 0:
+            raise ValueError("bad count_tokens parameters for " + name)
+        ct = {"path": ct["path"], "margin": float(margin), "overhead": over}
+    return {"provider": m["provider"], "models": m["models"], "mult": float(mult), "bpt": float(bpt), "count": ct}
 
 
 def resolve_ok(host, port, allow_private):
@@ -173,6 +181,14 @@ class Budget:
     def release(self):
         self.sem.release()
 
+    def charge_aux(self):
+        """An extra upstream request (token counting) counts against the request budget and is refused when it is exhausted."""
+        with self.lock:
+            if self._exhausted(self.clock()):
+                return False
+            self.reqs += 1
+            return True
+
     def reserve(self, req_bytes, resp_bytes, tokens=0, usd=0.0, invocation=False):
         """Atomically reserve against EVERY budget or none. Returns a reservation dict (granted resp_bytes may be smaller than asked) or None."""
         L = self.lim
@@ -209,6 +225,7 @@ class UsageMeter:
         self.provider, self.stream, self.cap = provider, stream, cap
         self.buf = b""
         self.inp = self.out = None
+        self.done = False
 
     def feed(self, chunk):
         if not self.stream:
@@ -230,6 +247,8 @@ class UsageMeter:
         if not isinstance(d, dict):
             return
         if self.provider == "anthropic":
+            if d.get("type") == "message_stop":
+                self.done = True
             u = d.get("usage") or (d.get("message") or {}).get("usage") if d.get("type") in ("message_start", "message_delta") else None
             if isinstance(u, dict):
                 i = sum(u.get(k, 0) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens") if isinstance(u.get(k), int))
@@ -248,6 +267,8 @@ class UsageMeter:
                 self._take_json(json.loads(self.buf.decode("utf-8")))
             except (ValueError, UnicodeError):
                 return None
+        if self.stream and self.provider == "anthropic" and not self.done:
+            return None                                                  # interrupted/partial stream: usage is uncertain, the caller charges the full reservation
         return (self.inp, self.out) if self.inp is not None and self.out is not None else None
 
     def _take_json(self, d):
@@ -262,6 +283,41 @@ class UsageMeter:
                     self._take(d)
 
 
+ANTHROPIC_KEYS = {"model", "messages", "system", "max_tokens", "temperature", "top_p", "top_k", "stop_sequences", "stream", "tools", "tool_choice", "thinking", "metadata"}
+TEXT_BLOCKS = {"text", "tool_use", "tool_result", "thinking", "redacted_thinking"}
+
+
+def body_policy(provider, doc):
+    """NEW-18: only request fields and content that cannot add billable capabilities. Returns a reason string or None. Anthropic: unknown top-level keys
+    (service tier, inference geography, container, MCP servers, speed/fast mode, betas in the body...) are refused; only client-defined tools are allowed (server
+    tools such as web search or code execution are billed separately); only text-like content blocks (no images or documents, whose token cost is not bounded by
+    their size); an interleaved-thinking budget cannot exceed max_tokens."""
+    if provider != "anthropic":
+        return None if not any(k in doc for k in ("tools", "web_search_options", "audio", "service_tier")) else "tools and extras are not allowed for this provider"
+    if set(doc) - ANTHROPIC_KEYS:
+        return "unknown request fields"
+    for t in doc.get("tools") or []:
+        if not isinstance(t, dict) or t.get("type") not in (None, "custom") or not isinstance(t.get("name"), str) or "input_schema" not in t:
+            return "only client-defined tools are allowed"
+    msgs = [{"content": doc["system"]}] if isinstance(doc.get("system"), (list, str)) else []
+    for m in msgs + [m for m in doc.get("messages", []) if isinstance(m, dict)]:
+        c = m.get("content")
+        if isinstance(c, list):
+            for b in c:
+                if not isinstance(b, dict) or b.get("type") not in TEXT_BLOCKS:
+                    return "only text-like content blocks are allowed"
+        elif c is not None and not isinstance(c, str):
+            return "bad content"
+    th = doc.get("thinking")
+    if th is not None:
+        if not isinstance(th, dict) or th.get("type") not in ("enabled", "disabled", "adaptive"):
+            return "bad thinking"
+        if th.get("type") == "enabled" and (not isinstance(th.get("budget_tokens"), int) or isinstance(doc.get("max_tokens"), bool)
+                                            or not isinstance(doc.get("max_tokens"), int) or th["budget_tokens"] >= doc["max_tokens"]):
+            return "thinking budget must be below max_tokens"
+    return None
+
+
 def meter_request(meter, body, lim):
     """Pre-flight for a metered POST. Returns (status, info): status None when acceptable; info has model, stream, tokens, usd (the reservation)."""
     if not body:
@@ -272,6 +328,9 @@ def meter_request(meter, body, lim):
         return 400, None
     if not isinstance(doc, dict) or doc.get("model") not in meter["models"]:
         return 403, None                                                     # the agent cannot switch to a model that is not priced in the policy
+    bad = body_policy(meter["provider"], doc)
+    if bad:
+        return 403, None
     keys = ("max_tokens",) if meter["provider"] == "anthropic" else ("max_tokens", "max_completion_tokens", "max_output_tokens")
     mt = next((doc[k] for k in keys if k in doc), None)
     if not isinstance(mt, int) or isinstance(mt, bool) or mt < 1 or mt > lim["max_tokens_per_call"]:
@@ -279,7 +338,7 @@ def meter_request(meter, body, lim):
     inp = int(len(body) / meter["bpt"]) + 1                                  # ESTIMATE of prompt tokens (conservative); true usage is reconciled afterwards
     pr = meter["models"][doc["model"]]
     usd = (inp * pr["input_per_mtok"] + mt * pr["output_per_mtok"]) / 1e6 * meter["mult"]
-    return None, {"model": doc["model"], "stream": doc.get("stream") is True, "tokens": inp + mt, "usd": usd, "pr": pr}
+    return None, {"model": doc["model"], "stream": doc.get("stream") is True, "tokens": inp + mt, "usd": usd, "pr": pr, "max_tokens": mt}
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -349,6 +408,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             st, info = meter_request(up["meter"], body or b"", lim)
             if st:
                 return self._deny(st, name)
+        if info and up["meter"].get("count"):
+            cnt = self._count(up, name, body)
+            if cnt is None:
+                return self._deny(502, name)                                  # cannot establish the input size: fail closed
+            c = up["meter"]["count"]; pr = info["pr"]
+            info["tokens"] = int(cnt * (1 + c["margin"])) + 1 + c["overhead"] + info["max_tokens"]
+            info["usd"] = (int(cnt * (1 + c["margin"])) + 1 + c["overhead"]) * pr["input_per_mtok"] / 1e6 * up["meter"]["mult"] \
+                + info["max_tokens"] * pr["output_per_mtok"] / 1e6 * up["meter"]["mult"]
         res = bud.reserve(n, lim["max_response_bytes"], info["tokens"] if info else 0, info["usd"] if info else 0.0, invocation=bool(info))
         if res is None:
             return self._deny(429, name)
@@ -357,6 +424,40 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._forward(name, up, rest, body, res, info)
         finally:
             self._settle(up)
+
+    def _count(self, up, name, body):
+        """Provider token counting (documented estimate, so a margin and a fixed overhead are added by the caller). None on any failure."""
+        if not self.server.budget.charge_aux():
+            return None
+        try:
+            doc = json.loads(body.decode("utf-8"))
+            sub = {k: doc[k] for k in ("model", "system", "messages", "tools", "tool_choice", "thinking") if k in doc}
+            sa = resolve_ok(up["host"], up["port"], up["allow_private"])
+            if sa is None:
+                return None
+            lim = self.server.limits
+            hdrs = {"Host": up["host"], "Content-Type": "application/json"}
+            for k, v in self.headers.items():
+                if k.lower() == "anthropic-version" and "\r" not in v and "\n" not in v:
+                    hdrs[k] = v
+            if up["secret"]:
+                hdrs[up["auth_header"]] = up["auth_prefix"] + up["secret"]
+            if up["scheme"] == "https":
+                conn = PinnedHTTPSConnection(sa[0], up["host"], up["port"], tls_context(up["ca_file"]), lim["read_timeout"], lim["connect_timeout"])
+            else:
+                conn = PinnedHTTPConnection(sa[0], up["host"], up["port"], lim["read_timeout"], lim["connect_timeout"])
+            try:
+                conn.request("POST", up["prefix"] + up["meter"]["count"]["path"], body=json.dumps(sub).encode(), headers=hdrs)
+                r = conn.getresponse()
+                data = r.read(65536)
+            finally:
+                conn.close()
+            if r.status != 200:
+                return None
+            n = json.loads(data.decode("utf-8")).get("input_tokens")
+            return n if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else None
+        except (OSError, ValueError, UnicodeError, http.client.HTTPException):
+            return None
 
     def _settle(self, up):
         """NEW-15/16 reconciliation. Unknown or unparseable usage on a billed-looking response is charged at the FULL reservation."""

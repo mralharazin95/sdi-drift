@@ -21,7 +21,7 @@ class OptionA(unittest.TestCase):
     def test_policy_loads_and_everything_is_metered_and_restricted(self):
         d, (ups, lim) = self.load()
         u = ups["provider"]
-        self.assertEqual(u["methods"], {"POST"}); self.assertEqual(len(u["paths"]), 1); self.assertTrue(u["meter"]); self.assertFalse(u["allow_private"])
+        self.assertEqual(u["methods"], {"POST"}); self.assertEqual(len(u["paths"]), 2); self.assertTrue(u["meter"]["count"]); self.assertTrue(u["meter"]); self.assertFalse(u["allow_private"])
         self.assertEqual(u["scheme"], "https"); self.assertEqual(list(u["meter"]["models"]), ["claude-sonnet-5-5"])
         self.assertEqual(lim["max_total_tokens"], 400_000)
 
@@ -32,7 +32,17 @@ class OptionA(unittest.TestCase):
         # one call can exceed its reservation only through prompt-size underestimation; a prompt cannot exceed max_request_bytes tokens
         one_call_overshoot = lim["max_request_bytes"] * pr["input_per_mtok"] * m["mult"] / 1e6
         self.assertAlmostEqual(capped, 4.40, 2); self.assertLess(one_call_overshoot, 1.2)
-        self.assertLess(capped + one_call_overshoot, 10.0); self.assertLessEqual(lim["max_total_usd"], 10.0)
+        # NEW-18: every in-flight request can overshoot, so the exposure is cap + max_concurrent x per-request overshoot (retries are separate reserved calls,
+        # already inside the cap; count_tokens calls are not billed by the provider per its docs)
+        worst = capped + lim["max_concurrent"] * one_call_overshoot
+        self.assertEqual(lim["max_concurrent"], 2); self.assertAlmostEqual(worst, 6.71, 2)
+        self.assertLess(worst, 10.0); self.assertLessEqual(lim["max_total_usd"], 10.0)
+
+    def test_billable_capabilities_are_refused_by_the_policy(self):
+        d, (ups, lim) = self.load(); m = ups["provider"]["meter"]
+        for extra in ({"tools": [{"type": "web_search_20250305", "name": "web_search"}]}, {"service_tier": "priority"}, {"mcp_servers": []}, {"speed": "fast"}):
+            doc = {"model": "claude-sonnet-5-5", "max_tokens": 10, "messages": [{"role": "user", "content": "x"}]}; doc.update(extra)
+            self.assertEqual(EP.meter_request(m, json.dumps(doc).encode(), lim)[0], 403, extra)
 
     def test_only_the_pinned_model_is_allowed(self):
         d, (ups, lim) = self.load()
