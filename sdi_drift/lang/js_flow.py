@@ -1,0 +1,184 @@
+"""Per-function source-to-sink CANDIDATE flow for JS/TS (B4-D, syntax layer).
+
+Built on js_syntax (tokenize -> split_statements -> assignments /
+function_scopes). Scope: within one function body (or top level), a name
+assigned from a source-rooted expression, or from another tainted name, is
+tainted; a sink call whose argument tokens contain a tainted name yields one
+CANDIDATE. Recognized sanitizers wrapping the whole assigned value clear
+taint for that name.
+
+These are candidates, never findings: no cross-function flow, no object
+property taint, no callbacks into other files, no type information.
+"""
+from __future__ import annotations
+
+from typing import Dict, List, Optional, Set, Tuple
+
+from .js_syntax import (Statement, Token, assignments, function_scopes,
+                        split_statements, tokenize)
+
+# name.attr patterns treated as request/client-controlled roots.
+_SOURCE_ROOTS = {"req", "request", "event", "ctx", "context"}
+_SOURCE_ATTRS = {"query", "body", "params", "headers", "cookies", "path",
+                 "data", "args"}
+_GLOBAL_SOURCES = {"location", "document", "localStorage", "sessionStorage",
+                   "window", "postMessage"}
+
+_SINKS: Dict[str, str] = {
+    "query": "sql-injection",
+    "execute": "sql-injection",
+    "exec": "command-injection",
+    "execSync": "command-injection",
+    "spawn": "command-injection",
+    "spawnSync": "command-injection",
+    "execFile": "command-injection",
+    "execFileSync": "command-injection",
+    "eval": "code-exec",
+    "Function": "code-exec",
+    "fetch": "ssrf",
+    "request": "ssrf",
+    "redirect": "open-redirect",
+    "write": "xss-dom",
+    "writeln": "xss-dom",
+    "insertAdjacentHTML": "xss-dom",
+}
+_ASSIGN_SINKS = {  # name.attr = tainted
+    "innerHTML": "xss-dom",
+    "outerHTML": "xss-dom",
+    "href": "open-redirect",
+    "dangerouslySetInnerHTML": "xss-dom",
+}
+_SANITIZERS = {"encodeURIComponent", "encodeURI", "escape", "parseInt",
+               "parseFloat", "Number", "String", "sanitize", "escapeHtml",
+               "clean", "validate"}
+
+LEVEL_TEXT = (
+    "syntax-heuristic flow: within a single function body only; name-based "
+    "source roots (req/event/ctx and browser globals); recognized sanitizer "
+    "wrappers clear taint. No cross-function, cross-file, property-level or "
+    "callback flow. Output is CANDIDATES for the audit path, never findings."
+)
+
+
+def _is_source(tokens: List[Token]) -> Set[str]:
+    """Roots observed in this token list that are source-grounded."""
+    roots: Set[str] = set()
+    for i, t in enumerate(tokens):
+        if t.kind != "ident":
+            continue
+        if t.text in _GLOBAL_SOURCES:
+            roots.add(t.text)
+            continue
+        if t.text in _SOURCE_ROOTS and i + 2 < len(tokens):
+            if tokens[i + 1].text == "." and tokens[i + 2].kind == "ident" \
+                    and tokens[i + 2].text in _SOURCE_ATTRS:
+                roots.add(t.text + "." + tokens[i + 2].text)
+        for part in getattr(t, "parts", []) or []:
+            roots |= _is_source(part)
+        if t.kind == "template":
+            for part in t.parts:
+                roots |= _is_source(part)
+    return roots
+
+
+def _tainted_names(tokens: List[Token], tainted: Set[str]) -> bool:
+    for t in tokens:
+        if t.kind == "ident" and t.text in tainted:
+            return True
+        if t.kind == "template":
+            for part in t.parts:
+                if _tainted_names(part, tainted):
+                    return True
+    return False
+
+
+def _sanitized(tokens: List[Token]) -> Optional[str]:
+    """Whole value wrapped in one recognized sanitizer call? Return its name."""
+    if len(tokens) >= 3 and tokens[0].kind == "ident" \
+            and tokens[0].text in _SANITIZERS and tokens[1].text == "(" \
+            and tokens[-1].text == ")":
+        return tokens[0].text
+    # DOMPurify.sanitize(x) style
+    if len(tokens) >= 5 and tokens[0].kind == "ident" and tokens[1].text == "." \
+            and tokens[2].kind == "ident" and tokens[2].text in _SANITIZERS \
+            and tokens[3].text == "(" and tokens[-1].text == ")":
+        return tokens[0].text + "." + tokens[2].text
+    return None
+
+
+def _flow(stmts: List[Statement], scope_label: str) -> List[dict]:
+    tainted: Set[str] = set()
+    for a in assignments(stmts):
+        if _is_source(a.value_tokens):
+            tainted.add(a.name)
+    out: List[dict] = []
+    for s in stmts:
+        ts = s.tokens
+        # propagate
+        for a in assignments([s]):
+            if a.name in tainted and _sanitized(a.value_tokens):
+                tainted.discard(a.name)
+                continue
+            if a.name not in tainted and _tainted_names(a.value_tokens, tainted):
+                if not _sanitized(a.value_tokens):
+                    tainted.add(a.name)
+        # sinks: calls  .sink( ... ) or bare sink( ... )
+        for i, t in enumerate(ts):
+            if t.kind != "ident" or t.text not in _SINKS:
+                continue
+            if i + 1 >= len(ts) or ts[i + 1].text != "(":
+                continue
+            args, _ = _call_args(ts, i + 1)
+            if _tainted_names(args, tainted) or _is_source(args):
+                out.append({
+                    "sink_class": _SINKS[t.text],
+                    "sink": t.text,
+                    "function": scope_label,
+                    "line": t.line,
+                    "level": "syntax-heuristic",
+                    "status": "CANDIDATE",
+                })
+        # assignment sinks: x.innerHTML = tainted
+        for i in range(len(ts) - 3):
+            if (ts[i].kind == "ident" or ts[i].text == ")") \
+                    and ts[i + 1].text == "." \
+                    and ts[i + 2].kind == "ident" \
+                    and ts[i + 2].text in _ASSIGN_SINKS and ts[i + 3].text == "=":
+                if _tainted_names(ts[i + 4:], tainted) or _is_source(ts[i + 4:]):
+                    out.append({
+                        "sink_class": _ASSIGN_SINKS[ts[i + 2].text],
+                        "sink": ts[i].text + "." + ts[i + 2].text,
+                        "function": scope_label,
+                        "line": ts[i].line,
+                        "level": "syntax-heuristic",
+                        "status": "CANDIDATE",
+                    })
+    return out
+
+
+def _call_args(ts: List[Token], open_idx: int) -> Tuple[List[Token], int]:
+    depth, j = 1, open_idx + 1
+    while j < len(ts) and depth:
+        if ts[j].text == "(":
+            depth += 1
+        elif ts[j].text == ")":
+            depth -= 1
+        j += 1
+    return ts[open_idx + 1:j - 1], j
+
+
+def analyze_source(src: str) -> List[dict]:
+    """Candidates for one JS/TS file's text. Never raises."""
+    stmts = split_statements(tokenize(src))
+    out = _flow(stmts, "<top-level>")
+    for fn in function_scopes(stmts):
+        label = fn["name"] or "<anonymous@%d>" % fn["line"]
+        out.extend(_flow(split_statements(fn["body"]), label))
+    seen = set()
+    deduped = []
+    for c in out:
+        key = (c["sink"], c["line"], c["sink_class"])
+        if key not in seen:
+            seen.add(key)
+            deduped.append(c)
+    return deduped
