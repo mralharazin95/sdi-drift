@@ -17,7 +17,7 @@ Choose the workflow from what the user asked. If the request is ambiguous betwee
 - The isolated, API-backed orchestration (`sdi-drift audit-run`) is an advanced mode. It runs an agent in a sandbox with limits and is not needed for the workflows below.
 
 ## 1. Security audit only (read-only)
-1. `sdi-drift recon --repo . --out sdi-drift-out` for architecture facts (Python facts are extracted; other languages are only listed, so read those by hand).
+1. `sdi-drift recon --repo . --out sdi-drift-out` for architecture facts (Python facts are extracted; JavaScript and TypeScript get lexical hints only; other languages are only listed, so read those by hand). Check `source_analysis` in architecture.json for files that were oversized, unreadable or unsupported: they are unexamined scope and your report must name them.
 2. Follow the `sdi-drift-audit` skill: recon, coverage-led hunting, then validation by a fresh pass. Write candidates, then `sdi-drift-audit/scripts/emit_findings.py`.
 3. `sdi-drift coverage <ledger> --repo . --architecture sdi-drift-out/architecture.json` to see which areas nobody examined.
 4. Report: candidates with file and line, what was and was not examined, and everything as unverified.
@@ -45,9 +45,13 @@ Only after the user says to repair. Use `sdi-drift fix --scan-cmd ... --test-cmd
 3. Look at changes to authentication, authorization, input handling, dependencies and CI files by hand even when the scanner is quiet.
 4. Report drift, reintroduced findings and non-comparable steps. Do not describe the result as proof of safety.
 
-## Static leads available to every audit workflow (Python only)
-`sdi-drift recon` and `sdi-drift audit-run` produce three kinds of leads in `architecture.json`. They are candidates for you to verify, never findings, never coverage and never proof of safety.
-- `taint_analysis`: source-to-sink flows across functions and files, each with state TAINTED, MITIGATED, VALIDATED or SANITIZED, the call path, the trust-boundary transition and an `uncertainty` list of what the analysis could not follow. Read SANITIZED and VALIDATED flows too and check whether the control is adequate.
-- `business_logic`: ownership, tenant, state-transition, transaction, workflow and amount candidates. A repository can add its own executable rules in `.sdi-invariants.json` (kinds `must_check_before_call` and `tenant_column`); malformed rules are reported as not checked.
+## Static leads available to every audit workflow
+`sdi-drift recon` and `sdi-drift audit-run` produce leads in `architecture.json`. They are candidates for you to verify, never findings, never coverage and never proof of safety.
+- `taint_analysis` (Python): source-to-sink flows across functions and files, each with state TAINTED, MITIGATED, VALIDATED, SANITIZED or NUMERIC_PROVENANCE, the call path, the trust-boundary transition and an `uncertainty` list of what the analysis could not follow. Read SANITIZED and VALIDATED flows too and check whether the control is adequate for THAT sink. NUMERIC_PROVENANCE means a numeric conversion removed the injection risk but the attacker still chooses the value: authorization, ownership, quota or size must be checked separately.
+- `business_logic` (Python): ownership, tenant, state-transition, transaction, workflow and amount candidates. A repository can add its own executable rules in `.sdi-invariants.json` (kinds `must_check_before_call` and `tenant_column`); malformed rules are reported as not checked.
+- `lexical_analysis` (JavaScript and TypeScript): routes, auth hints, dangerous calls, environment secrets and LEXICAL_CANDIDATE flows (request input and a dangerous call on one line; no parsing, no taint). Minified, oversized or unreadable files are skipped and listed. Other languages are unsupported.
+- `source_analysis`: per-file analysis status (analyzed, oversized, unreadable, undecodable, unparsed, unsupported-language, lexical-only). Anything not `analyzed` is scope nobody examined.
 - `routing_plan`: which hunters to run first and which attack classes each should trace, with the evidence, the hunters skipped as redundant and the coverage gaps.
-`sdi-drift audit-run --concurrency N` (at most 4) runs hunters in parallel in isolated workspaces under the same invocation cap. Use it only when your agent and account allow concurrent sessions. Cancelling stops new invocations from starting.
+In the coverage ledger these leads appear as planned units (ids starting DFU-, BLU-, LXU-) carrying their uncertainty; they add work to review, never coverage.
+Every candidate record must carry the full evidence fields: root cause, affected component, security boundary, lower-trust principal, affected resource, source-to-sink trace, preconditions, existing mitigations, demonstrated impact, reproduction evidence (or why none exists yet), validation limitations and the source revision (recorded by the tooling, never claimed by an agent).
+`sdi-drift audit-run --concurrency N` (at most 4) runs hunters and validators in parallel in isolated workspaces under the same invocation cap, with budget reserved for final verification. Use it only when your agent and account allow concurrent sessions. Cancelling stops new invocations from starting; completed results are kept.

@@ -3096,7 +3096,7 @@
    "name": "Native agent workflows (Claude Code, Codex)",
    "upstream_reference": "SKILL.md (entry skill)",
    "required_behavior": "Six user-facing workflows in the host agent without an API key",
-   "current_implementation": "skills/sdi-drift-workflows plus sdi-drift and sdi-drift-audit skills, skills/install.py",
+   "current_implementation": "skills/sdi-drift-workflows plus sdi-drift and sdi-drift-audit skills, skills/install.py; the skills consume the batch-3 capabilities (sink-specific sanitizer judgment with identity checks, numeric provenance, explicit unexamined-file reporting, JS/TS lexical leads, DFU/BLU/LXU ledger lead units, rich evidence record fields)",
    "status": "PARTIAL",
    "priority": "P1",
    "dependencies": [],
