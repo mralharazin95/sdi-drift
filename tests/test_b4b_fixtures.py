@@ -15,9 +15,12 @@ GT = json.load(open(os.path.join(ROOT, "bench", "ground_truth", "b4b.json")))
 def flags(case, variant):
     repo = os.path.join(ROOT, "bench", "fixtures", "b4b", case, variant)
     arch = A.recon(repo)
-    if GT["cases"][case]["detector"] == "python-dataflow":
+    det = GT["cases"][case]["detector"]
+    if det == "python-dataflow":
         flows = arch["taint_analysis"]["flows"]
         return {"tainted": sum(1 for f in flows if f["state"] == "TAINTED")}
+    if det == "bl-invariant":
+        return {"candidates": [c["kind"] for c in arch["business_logic"]["candidates"]]}
     js = arch["lexical_analysis"]["javascript"]["flows_syntax"]
     return {"candidates": [f["sink"]["class"] for f in js]}
 
@@ -31,8 +34,9 @@ class FixtureBank(unittest.TestCase):
                 if case["detector"] == "python-dataflow":
                     self.assertGreaterEqual(got["tainted"], exp["min_tainted"], "vulnerable variant must yield a TAINTED flow")
                 else:
-                    self.assertGreaterEqual(got["candidates"].count(exp["sink_class"]), exp["min_candidates"],
-                                            f"vulnerable variant must yield a {exp['sink_class']} candidate")
+                    key = "sink_class" if case["detector"] == "js-syntax-flow" else "kind"
+                    self.assertGreaterEqual(got["candidates"].count(exp[key]), exp["min_candidates"],
+                                            f"vulnerable variant must yield a {exp[key]} candidate")
             with self.subTest(case=cid, variant="clean"):
                 got = flags(cid, "clean")
                 exp = case["clean"]

@@ -97,6 +97,18 @@
       "clean": {
         "max_candidates": 0
       }
+    },
+    "py-bl-ownership": {
+      "cwe": "CWE-639",
+      "detector": "bl-invariant",
+      "vulnerable": {
+        "min_candidates": 1,
+        "kind": "BL-OWNERSHIP"
+      },
+      "clean": {
+        "max_candidates": 0
+      },
+      "note": "The BL-OWNERSHIP heuristic only inspects functions it recognizes as network entries (route decorators); the fixture carries an explicit @app.route so the check applies."
     }
   }
 }
