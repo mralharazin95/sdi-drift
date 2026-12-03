@@ -90,9 +90,13 @@ report must show it.
 
 If sdi-drift is installed, use the leads in `sdi-drift-out/architecture.json`:
 `taint_analysis` and `business_logic` for Python, `lexical_analysis` for JavaScript and
-TypeScript (lexical hints only: same-line co-occurrence of request input and a dangerous
-call, no parsing). The coverage ledger carries these as planned units (DFU-, BLU-, LXU-
-prefixed). Leads are candidates to verify, never findings and never coverage. Other
+TypeScript. The JS/TS analysis has two layers: `flows` (lexical hints only: same-line
+co-occurrence of request input and a dangerous call, no parsing) and `flows_syntax`
+(syntax-heuristic: per-function, name-based source-to-sink propagation with sanitizer
+recognition; no parser, no cross-function or cross-file flow). `entries_syntax` lists
+routes with per-route and file-level middleware NAME hints; a middleware name is not
+proof it enforces auth. The coverage ledger carries these as planned units (DFU-, BLU-,
+LXU- prefixed). Leads are candidates to verify, never findings and never coverage. Other
 languages are unsupported: review them by hand and say so.
 
 ## Phase 3 - Adversarial validation (fresh verifier)
