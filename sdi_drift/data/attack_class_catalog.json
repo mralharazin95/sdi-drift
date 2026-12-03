@@ -481,5 +481,157 @@
     "trace": "Check revocation, expiry and rotation behavior, and what happens when checking is unavailable."
    }
   ]
+ },
+ "domains": {
+  "web-app": {
+   "discipline": "Trace every request-controlled value to the response, query, command or file it can influence; a framework default is a claim to verify in this codebase, not an answer.",
+   "moves": [
+    "Enumerate all entry points first, then trace each input class separately",
+    "For each sink class, check the encoder or binding actually applied on the reaching path, not the one available in the framework",
+    "Check state-changing routes for request-forgery resistance assuming cookie auth",
+    "Check server-side fetches for destination restriction"
+   ],
+   "validation": "A web candidate must name the route, the reaching input, and the missing or bypassed control on that exact path."
+  },
+  "api": {
+   "discipline": "Treat every endpoint as an object and function-level authorization question: who may call it, on whose objects, with which fields.",
+   "moves": [
+    "Diff the exposed schema against the stored model for excess fields",
+    "Look for mass-assignment where request bodies bind to models",
+    "Check object references are authorized per request, not per session",
+    "Check rate and size limits per expensive operation"
+   ],
+   "validation": "An API candidate must show the caller, the object owner, and the check that is missing or wrong."
+  },
+  "authn-session": {
+   "discipline": "Sessions and tokens are the boundary; every transition (issue, rotate, expire, revoke, transport) is where this domain breaks.",
+   "moves": [
+    "List every token type and its lifetime, storage and transport",
+    "Check rotation on privilege change and invalidation on logout/reset",
+    "Check cookie attributes and token audience/issuer validation",
+    "Check reset and recovery flows for predictable or reusable secrets"
+   ],
+   "validation": "An authn candidate must show the transition that fails and what an attacker gains across it."
+  },
+  "client-side": {
+   "discipline": "The DOM is the trust boundary: any data crossing into HTML, script or a privileged context needs a check at the crossing point.",
+   "moves": [
+    "Map DOM sources (location, postMessage, storage) to DOM sinks",
+    "Check postMessage handlers for origin and type checks",
+    "Check third-party script and extension surface for privilege leakage",
+    "Check client-side storage for sensitive data at rest"
+   ],
+   "validation": "A client-side candidate must show the source, the sink, and the missing check in the page's own code."
+  },
+  "cloud-iam": {
+   "discipline": "Identity is the perimeter: every role, policy and trust relationship is an attack path question.",
+   "moves": [
+    "Enumerate roles and their assumable-by relations",
+    "Check policies for wildcard actions/resources and confused-deputy trusts",
+    "Check metadata and instance-profile exposure from workloads",
+    "Check privilege-escalation permutations (pass-role, policy attach)"
+   ],
+   "validation": "A cloud candidate must show the identity, the permission, and the reachable escalation path."
+  },
+  "containers-k8s": {
+   "discipline": "Container and cluster config is executable policy: privilege, mounts, capabilities and admission rules decide what a workload may do.",
+   "moves": [
+    "Check securityContext, capabilities and privileged flags",
+    "Check mounted sockets, host paths and service-account tokens",
+    "Check network policies and admission webhooks for bypass",
+    "Check image provenance and digest pinning"
+   ],
+   "validation": "A container candidate must show the workload, the granted capability, and the reachable effect."
+  },
+  "multi-tenant": {
+   "discipline": "Every query, cache key, queue message and file path must carry the tenant, and the tenant must come from the authenticated principal, never the request.",
+   "moves": [
+    "Trace tenant identity from auth context to each data access",
+    "Check caches, sessions and queues for cross-tenant key collision",
+    "Check admin and support paths for tenant-context overrides",
+    "Check exports and logs for cross-tenant leakage"
+   ],
+   "validation": "A tenant candidate must show two tenants, the shared resource, and the missing isolation check."
+  },
+  "data-lifecycle": {
+   "discipline": "Data obligations do not end at the primary store: exports, backups, logs, caches and derived copies must honour the same classification and deletion rules.",
+   "moves": [
+    "Inventory every copy path: export, backup, replica, log, cache",
+    "Check deletion propagates to all copies",
+    "Check restore and migration paths for stale or over-broad data",
+    "Check retention config against stated policy"
+   ],
+   "validation": "A lifecycle candidate must show the copy, the obligation, and the path where it is violated."
+  },
+  "desktop-mobile": {
+   "discipline": "Local entry points (deep links, IPC, webviews, exported components) are remote attack surface with local privileges.",
+   "moves": [
+    "Enumerate deep links, URL schemes and exported components",
+    "Check webview bridges for exposed native APIs",
+    "Check IPC endpoints for caller verification",
+    "Check local files and keystores for sensitive data"
+   ],
+   "validation": "A desktop/mobile candidate must show the local entry point, the missing caller check, and the privilege reached."
+  },
+  "llm-app": {
+   "discipline": "Model input and output are untrusted both ways: retrieved content, tool results and user text are all injection carriers; model output is never an authorization decision.",
+   "moves": [
+    "Trace every string entering a prompt and its trust level",
+    "Check tool calls for argument constraints and result sanitization",
+    "Check retrieval paths for content that can carry instructions",
+    "Check output handling for execution or rendering of model text"
+   ],
+   "validation": "An LLM candidate must show the injection carrier, the reachable action, and the missing constraint."
+  },
+  "agent-tools": {
+   "discipline": "An agent's tools are its privileges: every tool definition, argument and result path decides what a manipulated model can do.",
+   "moves": [
+    "Enumerate tools and their effective permissions",
+    "Check argument validation independent of model intent",
+    "Check tool results fed back as instructions",
+    "Check sub-agent and MCP trust boundaries"
+   ],
+   "validation": "An agent-tools candidate must show the tool, the overbroad privilege, and the manipulation path."
+  },
+  "memory-safety": {
+   "discipline": "Bounds, lifetime, type and representation errors are found at interfaces: parsers, FFI boundaries, allocators and concurrency edges.",
+   "moves": [
+    "Map all parsing of external data and length handling",
+    "Check unsafe blocks and FFI signatures for invariant violations",
+    "Check integer conversions and size computations",
+    "Check ownership across threads and async boundaries"
+   ],
+   "validation": "A memory-safety candidate must show the operation, the violated invariant, and a reachable input that violates it."
+  },
+  "rpc-messaging": {
+   "discipline": "Framing and identity are the two questions: can a message be misinterpreted, and is its claimed sender and authorization actually checked.",
+   "moves": [
+    "Check length prefixes, framing and schema validation",
+    "Check per-RPC authorization, not just connection auth",
+    "Check queue/topic isolation between tenants or roles",
+    "Check replay, ordering and idempotency guarantees"
+   ],
+   "validation": "A messaging candidate must show the message path, the missing check, and the cross-principal effect."
+  },
+  "availability": {
+   "discipline": "Every input is a work request: find where attacker-controlled size, count or timing multiplies cost without a matching limit.",
+   "moves": [
+    "Check input-size limits against per-unit cost",
+    "Check algorithmic complexity on attacker-controlled shapes",
+    "Check queues and retries for unbounded accumulation",
+    "Check timeout and cancellation propagation"
+   ],
+   "validation": "An availability candidate must show the input knob, the multiplied cost, and the absent limit."
+  },
+  "supply-chain": {
+   "discipline": "Every build input is code: dependencies, CI steps, base images and release pipelines execute with build or release privileges.",
+   "moves": [
+    "Check dependency pinning, lockfiles and integrity checks",
+    "Check CI workflows for script injection from PR-controlled data",
+    "Check build and release signing and provenance",
+    "Check update mechanisms for authenticity checks"
+   ],
+   "validation": "A supply-chain candidate must show the input, the privilege it gains, and the missing integrity check."
+  }
  }
 }

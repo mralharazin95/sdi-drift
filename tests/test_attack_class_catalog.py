@@ -26,6 +26,21 @@ class Catalog(unittest.TestCase):
         self.assertIn("Duplicate delivery and idempotency gaps", t); self.assertIn("Never call a candidate confirmed", t)
         self.assertEqual(O.class_guidance("no-such-playbook"), "")
 
+    def test_domain_blocks_reach_the_hunter_prompt(self):
+        cat = A.load_class_catalog()
+        doms = cat["domains"]
+        self.assertEqual(set(doms), set(cat["classes"]))  # one block per catalog playbook
+        for d in doms.values():
+            self.assertGreaterEqual(len(d["discipline"].split()), 10)
+            self.assertGreaterEqual(len(d["moves"]), 3)
+            self.assertTrue(d["validation"].endswith("."))
+        pb = next(p for p in A.load_playbooks() if p["id"] == "web-app")
+        t = O.hunter_prompt(pb, {"signals": {}}, [])
+        self.assertIn("Domain discipline:", t)
+        self.assertIn("Domain validation rule:", t)
+        self.assertIn(doms["web-app"]["discipline"], t)
+        self.assertIn("Never call a candidate confirmed", t)  # shared rules still present
+
     def test_catalog_builder_is_reproducible(self):
         import build_catalog
         self.assertEqual(json.load(open(os.path.join(ROOT, "sdi_drift", "data", "attack_class_catalog.json"))), build_catalog.build())

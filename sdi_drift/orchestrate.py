@@ -350,10 +350,19 @@ def class_guidance(playbook_id: str) -> str:
         cat = _a.load_class_catalog()
     except (OSError, ValueError, ImportError):
         return ""
+    dom = (cat.get("domains", {}) or {}).get(playbook_id) or {}
+    parts: List[str] = []
+    if dom:
+        parts.append("\nDomain discipline: " + dom["discipline"])
+        parts.append("Domain moves:\n" + "\n".join("- " + m for m in dom["moves"]))
+        if dom.get("validation"):
+            parts.append("Domain validation rule: " + dom["validation"])
     items = cat.get("classes", {}).get(playbook_id) or []
-    if not items:
+    if items:
+        parts.append("\nDetailed attack classes to trace:\n" + "\n".join(f"- {i['title']}: {i['trace']}" for i in items))
+    if not parts:
         return ""
-    return "\nDetailed attack classes to trace:\n" + "\n".join(f"- {i['title']}: {i['trace']}" for i in items) + "\n" + cat.get("validation_rules", "") + "\n"
+    return "\n".join(parts) + "\n" + cat.get("validation_rules", "") + "\n"
 
 
 def _domains():
