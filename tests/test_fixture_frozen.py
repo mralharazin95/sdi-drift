@@ -79,5 +79,36 @@ class Frozen(unittest.TestCase):
                 del sys.modules[m]
 
 
+class Provenance(unittest.TestCase):
+    """NEW-19: the ground truth is bound to a real Git commit and tree of a standalone repository rebuilt from the frozen fixture."""
+    def test_commit_and_tree_are_reproducible_and_bound(self):
+        import subprocess, tempfile
+        if subprocess.run(["git", "--version"], capture_output=True).returncode:
+            self.skipTest("git missing")
+        import build_fixture_repo as B
+        d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d, True)
+        commit, tree = B.build(os.path.join(d, "r"))
+        c = json.load(open(GT))["cases"]["ledgerlite"]
+        self.assertNotEqual(c["commit"], "0" * 40)
+        self.assertEqual((commit, tree), (c["commit"], c["git_tree"]))
+
+    def test_review_status_is_not_overstated(self):
+        r = json.load(open(GT))["review"]
+        self.assertIn("NOT INDEPENDENT", r["status"]); self.assertIsNone(r["independent_reviewer"])
+
+    def test_negative_controls_use_the_safe_construct(self):
+        import ast
+        src = {f: open(os.path.join(FIX, "ledgerlite", f + ".py")).read() for f in ("store", "files", "tools", "session")}
+        def fn(f, name):
+            for n in ast.walk(ast.parse(src[f])):
+                if isinstance(n, ast.FunctionDef) and n.name == name:
+                    return ast.get_source_segment(src[f], n)
+            self.fail(name)
+        self.assertIn("?", fn("store", "find_order")); self.assertNotIn("%", fn("store", "find_order").split(":", 1)[1].split("\n", 1)[1])
+        self.assertIn("realpath", fn("files", "read_report"))
+        self.assertNotIn("shell=True", fn("tools", "list_dir"))
+        self.assertIn("json", fn("session", "load_settings")); self.assertNotIn("pickle", fn("session", "load_settings"))
+
+
 if __name__ == "__main__":
     unittest.main()
