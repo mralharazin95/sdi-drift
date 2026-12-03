@@ -31,6 +31,12 @@ def _evidence(arch: Dict) -> Dict[str, Dict]:
     for f in (arch.get("taint_analysis") or {}).get("flows", []):
         pid, cls = SINK_ROUTE.get(f["sink"]["class"], ("web-app", "injection"))
         add(pid, cls, WEIGHT.get(f["state"], 1) + (1 if f["trust_boundary"]["cross_file"] else 0), f"{f['id']} {f['state']} {f['source']['kind']}->{f['sink']['class']} {f['sink']['file']}:{f['sink']['line']}")
+    for lang, la in (arch.get("lexical_analysis") or {}).items():
+        for f in la.get("flows", []):
+            pid, cls = SINK_ROUTE.get(f["sink"]["class"], ("web-app", "injection") if f["sink"]["class"] != "client-xss" else ("client-side", "dom-xss"))
+            if f["sink"]["class"] == "open-redirect":
+                pid, cls = "web-app", "open-redirect"
+            add(pid, cls, 2, f"{f['id']} LEXICAL_CANDIDATE({lang}) {f['sink']['class']} {f['sink']['file']}:{f['sink']['line']}")
     for c in (arch.get("business_logic") or {}).get("candidates", []):
         pid, cls = BL_ROUTE.get(c["kind"], INV_ROUTE)
         add(pid, cls, 3, f"{c['id']} {c['kind']} {c['file']}:{c['line']}")

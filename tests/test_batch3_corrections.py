@@ -89,7 +89,7 @@ class Truncation(unittest.TestCase):
         d = self.mk({"ok.py": "x = 1\n", "big.py": "# " + "a" * (SC.MAX_SOURCE_BYTES + 10) + "\n", "bad.py": "def (:\n", "s.js": "1", "m.go": "package m"}, {"bin.py": b"\xff\xfe\x00bad = 1\n"})
         os.symlink(os.path.join(d, "nowhere.py"), os.path.join(d, "dangling.py"))
         st = {r["file"]: r["status"] for r in SC.assess(d, ["ok.py", "big.py", "bad.py", "s.js", "m.go", "bin.py", "dangling.py"])["files"]}
-        self.assertEqual(st, {"ok.py": "analyzed", "big.py": "oversized", "bad.py": "unparsed", "s.js": "unsupported-language", "m.go": "unsupported-language", "bin.py": "undecodable", "dangling.py": "unreadable"})
+        self.assertEqual(st, {"ok.py": "analyzed", "big.py": "oversized", "bad.py": "unparsed", "s.js": "lexical-only", "m.go": "unsupported-language", "bin.py": "undecodable", "dangling.py": "unreadable"})
         a = SC.assess(d, list(st)); self.assertFalse(a["complete"]); self.assertEqual(a["incomplete_count"], 6)
 
     def test_clean_repository_is_complete_and_walk_truncation_is_not(self):

@@ -11,7 +11,7 @@ MAX_SOURCE_BYTES = 400_000
 CODE_EXT = {".py": "python", ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".ts": "typescript", ".tsx": "typescript", ".java": "java",
             ".go": "go", ".php": "php", ".cs": "csharp", ".rb": "ruby", ".rs": "rust", ".c": "c", ".h": "c", ".cc": "cpp", ".cpp": "cpp", ".hpp": "cpp", ".kt": "kotlin", ".swift": "swift"}
 PARSED = {"python"}          # languages a real parser reads in this build
-LEXICAL: set = set()         # languages with regex-only hints (none claimed until adapters exist with tests)
+LEXICAL = {"javascript", "typescript"}   # regex-only hints (sdi_drift/lang/js.py); never "parsed" or "semantic"
 
 
 def read_source(root: str, rel: str) -> Tuple[str, str, str]:
@@ -41,8 +41,12 @@ def assess(root: str, files: List[str], walk_truncated: bool = False) -> Dict:
         if not lang:
             continue
         if lang not in PARSED:
-            rows.append({"file": rel, "language": lang, "status": "lexical-only" if lang in LEXICAL else "unsupported-language",
-                         "detail": "no parser or semantic analysis for this language in this build" if lang not in LEXICAL else "regex hints only"})
+            if lang in LEXICAL:
+                _, st, detail = read_source(root, rel)
+                rows.append({"file": rel, "language": lang, "status": "lexical-only" if st == "ok" else st,
+                             "detail": "regex hints only: no parser, scopes, types or data flow" if st == "ok" else detail})
+            else:
+                rows.append({"file": rel, "language": lang, "status": "unsupported-language", "detail": "no parser or semantic analysis for this language in this build"})
             continue
         text, st, detail = read_source(root, rel)
         if st == "ok":

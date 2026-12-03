@@ -373,6 +373,9 @@ def routing_text(playbook_id: str, arch: Dict) -> str:
     if logic:
         out += "\nBusiness-logic candidates (heuristic; each lists what the check cannot see):\n" + _fence(
             "logic", json.dumps([{k: c[k] for k in ("id", "kind", "file", "line", "function", "reason", "cannot_see")} for c in logic]))
+    lex = [f for la in (arch.get("lexical_analysis") or {}).values() for f in la.get("flows", []) if any(r.startswith(f["id"] + " ") for r in mine["evidence"])][:8]
+    if lex:
+        out += "\nLexical JS/TS leads (regex co-occurrence only; NOT parsed, no sanitizer awareness; read the code):\n" + _fence("lexical", json.dumps([{k: f[k] for k in ("id", "state", "source", "sink", "note")} for f in lex]))
     unc = [u for u in (arch.get("taint_analysis") or {}).get("uncertainty", []) if u["kind"] != "model-limit"][:5]
     if unc:
         out += "\nAnalysis could NOT follow (treat as unexamined, not safe): " + "; ".join(f"{u['file']}:{u['line']} {u['note']}"[:160] for u in unc)
