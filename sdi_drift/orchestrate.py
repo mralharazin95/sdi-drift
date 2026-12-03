@@ -742,6 +742,7 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
         # critic and bounded follow-up hunting: review coverage, hunt what is unexamined or disputed, validate what that finds, re-evaluate
         det = A.critic(ledger, arch)
         wrong: set = set()
+        gaps_acc: list = []
         attempted: set = set()
         followup_cap = {"quick": 0, "standard": 1, "deep": 2}[profile]
         followup_done = 0
@@ -756,6 +757,7 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
                 res.incomplete_reasons.append(f"critic round {rnd} produced no usable output")
                 continue
             wrong |= set(cdoc.get("incorrect_claims", []))
+            gaps_acc.extend(cdoc.get("gaps", []))
             for u in ledger["units"]:
                 if u["id"] in wrong and u["status"] == "covered":
                     u["status"], u["limitations"] = "planned", "critic disputed this coverage claim"
@@ -774,6 +776,9 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
                 elif todo:
                     res.incomplete_reasons.append("follow-up hunting skipped: no hunting budget left after the reserve for verification")
             det = A.critic(ledger, arch)
+        ledger["critic"] = {"rounds": spec["critic_calls"], "disputed_claims": sorted(wrong),
+                            "gaps": gaps_acc[:100],
+                            "note": "gaps and disputes reported by the critic role; a gap listed here is open work, not a finding"}
         if derived:
             res.incomplete_reasons += [f"candidate/unit association: {e}" for e in COV.link_candidates(ledger, cands)[:5]]
         # final verification of records that survived
@@ -915,6 +920,8 @@ def _emit_form(c: Dict) -> Dict:
 def report_markdown(res: RunResult, meta: Dict) -> str:
     live = [c for c in res.candidates if c["verifier"]["verdict"] != "rejected"]
     rej = [c for c in res.candidates if c["verifier"]["verdict"] == "rejected"]
+    vuln = [c for c in live if c.get("kind", "vulnerability") != "hardening"]
+    hard = [c for c in live if c.get("kind") == "hardening"]
     L = ["# SDI-Drift audit report", ""]
     if res.simulated:
         L += ["> **SIMULATED RUN.** At least one agent was a test double. Nothing below is an audit result.", ""]
@@ -922,11 +929,27 @@ def report_markdown(res: RunResult, meta: Dict) -> str:
     if res.incomplete_reasons:
         L += ["## Why the run is incomplete", ""] + [f"- {r}" for r in res.incomplete_reasons] + [""]
     L += ["## Confirmed vulnerabilities", "", "None from this stage. Agents cannot confirm; confirmation needs a verified evidence record (see `emit_findings.py --evidence-dir`).", ""]
-    L += ["## Unresolved candidates (need validation)", ""] + ([f"- {c['file']}:{c['line']} {c['cwe']} {c['severity']} {c['title']} (kind: {c.get('kind')}, validator supported: {c.get('validator_supported')}, final check: {c.get('final_verification', 'not_run')})" for c in live] or ["- none"]) + [""]
+    L += ["## Unresolved candidates (need validation)", ""] + ([f"- {c['file']}:{c['line']} {c['cwe']} {c['severity']} {c['title']} (validator supported: {c.get('validator_supported')}, final check: {c.get('final_verification', 'not_run')})" for c in vuln] or ["- none"]) + [""]
+    L += ["## Hardening notes (not vulnerabilities)", "", "Improvement suggestions only; no severity is assigned and none is a confirmed or candidate vulnerability.", ""] + \
+        ([f"- {c['file']}:{c['line']} {c['title']}" for c in hard] or ["- none"]) + [""]
     L += ["## Rejected candidates", ""] + ([f"- {c['file']}:{c['line']} {c['title']}: {c['verifier']['reject_reason']}" for c in rej] or ["- none"]) + [""]
     L += ["## Candidates dropped by deterministic checks", "", f"{len(res.dropped)} (bad file/line/CWE/severity); details in run-metadata.json.", ""]
     s = A.ledger_summary(res.ledger) if res.ledger.get("units") else {"counts": {}}
     L += ["## Coverage", "", f"Unit statuses: {s['counts']}", "", "Blocked, deferred and planned units are not covered.", ""]
+    units = res.ledger.get("units", [])
+    for st, label in (("blocked", "Blocked"), ("deferred", "Deferred"), ("out_of_scope", "Out of scope")):
+        named = [u for u in units if u.get("status") == st]
+        if named:
+            L += [f"{label} units ({len(named)}):", ""] + [f"- {u['id']}: {_one_line(u.get('limitations') or u.get('verification_method') or '', 140) or '(no reason recorded)'}" for u in named[:20]] + ([f"- ... and {len(named) - 20} more"] if len(named) > 20 else []) + [""]
+    crit = res.ledger.get("critic")
+    if crit:
+        L += ["Coverage critic:", ""]
+        L += [f"- rounds: {crit['rounds']}; disputed coverage claims re-opened: {len(crit['disputed_claims'])}"]
+        for g in crit["gaps"][:10]:
+            L += [f"- gap: {_one_line(g.get('path', ''), 160)} - {_one_line(g.get('reason', ''), 200)}"]
+        if len(crit["gaps"]) > 10:
+            L += [f"- ... and {len(crit['gaps']) - 10} more gaps (see coverage-ledger.json)"]
+        L += [""]
     sa = meta.get("static_analysis") or {}
     if sa:
         L += ["## Static analysis and routing (heuristic)", "", f"Data-flow candidates by state: {sa['data_flows']} ({sa['cross_file_flows']} cross-file). Business-logic candidates: {sa['business_logic_candidates'] or 'none'}. "

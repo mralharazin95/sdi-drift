@@ -60,7 +60,10 @@ no upstream class is unmapped. PARTIAL vs GUIDANCE_ONLY per class is the registr
   matched to them (e.g. authz x8, network-protocol x1) get no prompt-level tracing. Closure: catalog entries per class,
   own words, in the tranche order of BATCH4_GAPS.md section B.
 - G3: CLOSED with G1: each catalog playbook now carries a domain validation rule in addition to the shared block.
-- G4: NEEDS-VALIDATION.md-equivalent report separation. Owned by B4-E.
+- G4: CLOSED by B4-E: REPORT.md now separates hardening notes (no severity) from unresolved candidates; blocked, deferred
+  and out-of-scope units are named with their recorded reasons; model-critic gaps were previously DISCARDED (only
+  incorrect_claims were applied) - they are now accumulated into ledger["critic"] (persisted in coverage-ledger.json) and
+  rendered in the Coverage section. NEEDS-VALIDATION.md already existed and lists each candidate with what is missing.
 
 ## 4. What this matrix does NOT claim
 No detection effectiveness is implied by playbook presence. A mapped class is traced by a prompt, not proven found;
