@@ -109,6 +109,46 @@
         "max_candidates": 0
       },
       "note": "The BL-OWNERSHIP heuristic only inspects functions it recognizes as network entries (route decorators); the fixture carries an explicit @app.route so the check applies."
+    },
+    "py-deserialization": {
+      "cwe": "CWE-502",
+      "detector": "python-dataflow",
+      "vulnerable": {
+        "min_tainted": 1
+      },
+      "clean": {
+        "max_tainted": 0
+      }
+    },
+    "py-ssrf": {
+      "cwe": "CWE-918",
+      "detector": "python-dataflow",
+      "vulnerable": {
+        "min_tainted": 1
+      },
+      "clean": {
+        "max_tainted": 0
+      }
+    },
+    "py-ssti": {
+      "cwe": "CWE-1336",
+      "detector": "python-dataflow",
+      "vulnerable": {
+        "min_tainted": 1
+      },
+      "clean": {
+        "max_tainted": 0
+      }
+    },
+    "py-code-exec": {
+      "cwe": "CWE-95",
+      "detector": "python-dataflow",
+      "vulnerable": {
+        "min_tainted": 1
+      },
+      "clean": {
+        "max_tainted": 0
+      }
     }
   }
 }
