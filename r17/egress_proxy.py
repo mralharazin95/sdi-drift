@@ -490,6 +490,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         hdrs["Host"] = up["host"]
         room = res["rs"]
         conn = None
+        started = False                                                           # True once the response status line and headers went to the client
         try:
             if up["scheme"] == "https":
                 conn = PinnedHTTPSConnection(sa[0], up["host"], up["port"], tls_context(up["ca_file"]), lim["read_timeout"], lim["connect_timeout"])
@@ -508,6 +509,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if ct and "\n" not in ct and "\r" not in ct:
                 self.send_header("Content-Type", ct)
             self.end_headers()
+            started = True
             sent = 0
             self._ok = True if 200 <= r.status < 300 else None   # a complete non-2xx answer is not billed
             if info:
@@ -525,9 +527,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         self._um.feed(chunk)
             self._sent = sent
             self._log(name, r.status, sent)
-        except ssl.SSLError:
-            return self._deny(502, name)
-        except (OSError, http.client.HTTPException):
+        except (ssl.SSLError, OSError, http.client.HTTPException):
+            if started:
+                # A status line is already on the wire: a second one would be written INTO the response body. Cut the connection instead, charge the
+                # full reservation (usage unknown) and log the truncated transfer.
+                self._ok = False
+                self.close_connection = True
+                self._log(name, 502, self._sent)
+                return
             return self._deny(502, name)
         finally:
             if conn is not None:

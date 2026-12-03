@@ -34,6 +34,9 @@ Commit = where the change landed (`git log --oneline | grep`). "Review" is class
 
 | NEW-20 optional interop, NEW-21 parity map | later stage4 commit | test_interop_cloudflare.py, test_parity_docs.py | Interop is structural only. Parity map is heuristic and shows NOT PARITY. |
 
+## Unsolicited third-party hints (not a review)
+On 2026-12-03 an unsolicited marketing email from a commercial sender (mark@mail.mergestorm.com) made two claims about r17/egress_proxy.py and r17/uds_forward.py. It is not evidence class A to D: not appointed by the owner, no artifact, sales context. Both claims were re-checked in the code and reproduced with tests/test_r17_hardening.py on the previous code, then fixed (NEW-23). This counts as a bug report only. It is not an independent review and is not counted toward R-17 approval. No contact was made with the sender and no tool was connected to the repository.
+
 ## Verification limits that still stand
 - No independently executed security test exists. All execution evidence is the repository's own tests.
 - R-17 conditions 5 and 6 and R-17 stay BLOCKED. P0 stays "IMPLEMENTED - PARTIALLY VERIFIED, PENDING INDEPENDENT REVIEW".
