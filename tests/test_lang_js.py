@@ -69,6 +69,24 @@ class Integration(unittest.TestCase):
             p = os.path.join(d, rel); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, "w").write(t)
         return d
 
+    def test_syntax_flow_candidates_present_and_labelled(self):
+        r = run({"app.js": "app.get('/u', (req, res) => {\n  const id = req.query.id;\n  db.query('SELECT ' + id);\n});\n"})
+        fs = r["flows_syntax"]
+        self.assertEqual(len(fs), 1)
+        self.assertEqual(fs[0]["state"], "SYNTAX_CANDIDATE")
+        self.assertEqual(fs[0]["sink"]["class"], "sql-injection")
+        self.assertEqual(fs[0]["basis"], "syntax-heuristic")
+        self.assertFalse(fs[0]["confirmed"])
+
+    def test_syntax_flow_sanitized_is_not_a_candidate(self):  # negative control
+        r = run({"app.js": "app.get('/u', (req, res) => {\n  const id = parseInt(req.query.id, 10);\n  db.query('SELECT ' + id);\n});\n"})
+        self.assertEqual(r["flows_syntax"], [])
+
+    def test_syntax_level_stated_in_uncertainty(self):
+        r = run({"app.js": "res.json({ok: true});\n"})
+        self.assertTrue(any("syntax-heuristic" in u for u in r["uncertainty"]))
+        self.assertEqual(r["level"], "lexical-heuristic")  # top-level level unchanged
+
     def test_recon_routes_labels_and_never_calls_js_parsed(self):
         d = self.mk({"s.js": "app.get('/run', (req, res) => { eval(req.query.c); });\n", "x.rs": "fn main() {}\n"})
         arch = A.recon(d)

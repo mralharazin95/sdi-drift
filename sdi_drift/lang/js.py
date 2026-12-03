@@ -11,8 +11,10 @@ import re
 from typing import Dict, List
 
 from .. import sourcecov as SC
+from . import js_flow
 
 LEVEL = "lexical-heuristic"
+SYNTAX_LEVEL = js_flow.LEVEL_TEXT
 EXT = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"}
 ROUTE = re.compile(r"\b(app|router|server|api|fastify|routes?)\.(get|post|put|delete|patch|all|head|options)\s*\(\s*(['\"`])([^'\"`]*)\3")
 NEXT_ROUTE = re.compile(r"\bexport\s+(?:async\s+)?(?:function|const)\s+(GET|POST|PUT|DELETE|PATCH)\b")
@@ -40,6 +42,7 @@ def analyze(root: str, files: List[str]) -> Dict:
     sinks: List[Dict] = []
     sens: List[Dict] = []
     flows: List[Dict] = []
+    flows_syntax: List[Dict] = []
     unc: List[str] = []
     n_files = 0
     for rel in sorted(f for f in files if os.path.splitext(f)[1].lower() in EXT):
@@ -51,6 +54,14 @@ def analyze(root: str, files: List[str]) -> Dict:
             unc.append(f"{rel}: very long lines, likely minified or generated; not analysed")
             continue
         n_files += 1
+        for c in js_flow.analyze_source(text):
+            flows_syntax.append({
+                "id": "", "state": "SYNTAX_CANDIDATE",
+                "sink": {"class": c["sink_class"], "file": rel, "line": c["line"]},
+                "function": c["function"],
+                "basis": "syntax-heuristic", "confirmed": False,
+                "note": "per-function name-based source-to-sink propagation; no cross-function, cross-file or property-level flow; candidates only",
+            })
         clean = _strip_comments(text)
         tainted_names: Dict[str, int] = {}
         file_has_auth = bool(AUTH.search(clean))
@@ -83,8 +94,11 @@ def analyze(root: str, files: List[str]) -> Dict:
                                       "basis": "lexical-heuristic", "confirmed": False, "note": "co-occurrence on one line; no parsing, no sanitizer or validation awareness, no cross-function tracking"})
     for k, f in enumerate(flows, 1):
         f["id"] = "JS-%03d" % k
+    for k, f in enumerate(flows_syntax, 1):
+        f["id"] = "JSS-%03d" % k
     unc += ["LEVEL lexical-heuristic: regexes over comment-stripped text; no parser, scopes, types or call graph",
             "no taint tracking: a flow is a same-file, same-line co-occurrence of request input and a dangerous call",
-            "framework middleware, decorators-as-auth, GraphQL resolvers, template engines and bundler output are not understood"]
+            "framework middleware, decorators-as-auth, GraphQL resolvers, template engines and bundler output are not understood",
+            "LEVEL syntax-heuristic (flows_syntax): " + SYNTAX_LEVEL]
     return {"schema": "sdi-lang-js/1", "level": LEVEL, "languages": ["javascript", "typescript"], "files_read": n_files, "entries": entries[:500], "auth": auth[:200],
-            "sinks": sinks[:500], "sensitive": sens[:200], "flows": flows[:300], "uncertainty": unc[:100], "confirmed": False}
+            "sinks": sinks[:500], "sensitive": sens[:200], "flows": flows[:300], "flows_syntax": flows_syntax[:300], "uncertainty": unc[:100], "confirmed": False}
