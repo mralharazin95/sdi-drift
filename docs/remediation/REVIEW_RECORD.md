@@ -14,7 +14,7 @@ This file records what review actually happened. It creates no approval. Nothing
 | Branch (PR) | Commit | CI | Notes |
 |---|---|---|---|
 | stage4 (#5) | b43edb8 | All 10 jobs green: https://github.com/mralharazin95/sdi-drift/actions/runs/46999241115 (includes live-isolation, 74 mandatory tests, 0 skipped, and gate-selftest) | Last commit with a recorded green run |
-| stage4 (#5) | 7fbb6e6 (NEW-17/18/19, review record, smoke-test prep) | Run for this commit was in progress when written: https://github.com/mralharazin95/sdi-drift/actions/runs/47002123576 . Confirm the result in Actions; later commits need their own run | |
+| stage4 (#5) | 7fbb6e6 (NEW-17/18/19, review record, smoke-test prep) | Run concluded success: https://github.com/mralharazin95/sdi-drift/actions/runs/47002123576 . e9c7865 (interop, parity matrix, tracker rows) also concluded success: https://github.com/mralharazin95/sdi-drift/actions/runs/47002662952 . Later commits need their own run | |
 | stage0-1, 2, 3, 3b (#1 to #4) | earlier tips listed in the TRACKER "tip CI" table (ae1fe90, 5b7772d, 41599a1, 3e40b7a) were green | The branches have moved since (merges and NEW-04 to NEW-07 commits). Current tips: stage0-1 928633a, stage2 b8f9ea1, stage3 5415927, stage3b e04ec69. A green run on each CURRENT tip is not recorded in this repository and must be confirmed from Actions | |
 
 ## Per-item history
