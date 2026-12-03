@@ -69,7 +69,7 @@ def seed_ledger(arch: Dict, profile: str = "standard") -> Dict:
 # lead an explicit planned unit: examined paths, attack class, trust boundary, validation evidence (none yet), unresolved uncertainty and
 # deferred scope are all recorded on the unit. A lead is never coverage: units start `planned` with empty reviewed_paths and evidence, so
 # integration can only make the ledger more conservative, never inflate it. Ids are deterministic, so re-integrating is idempotent.
-LEAD_PREFIXES = ("DFU-", "BLU-", "LXU-")
+LEAD_PREFIXES = ("DFU-", "BLU-", "LXU-", "SXU-")
 LEAD_CAP = 300  # per kind; the cap is recorded, never silent
 
 
@@ -82,7 +82,7 @@ def integrate_analysis(ledger: Dict, arch: Dict) -> Dict:
     never attaches candidate_ids (only the existing evidence gates do that), never removes or downgrades an existing unit."""
     units = ledger.setdefault("units", [])
     have = {u["id"] for u in units}
-    stats = {"dataflow_leads": 0, "business_logic_leads": 0, "lexical_leads": 0, "units_added": 0, "units_existing": 0, "capped": []}
+    stats = {"dataflow_leads": 0, "business_logic_leads": 0, "lexical_leads": 0, "syntax_leads": 0, "units_added": 0, "units_existing": 0, "capped": []}
 
     def add(uid, sub, ep, tb, cls, ref, limits, lead):
         if uid in have:
@@ -143,6 +143,17 @@ def integrate_analysis(ledger: Dict, arch: Dict) -> Dict:
             lim = ("lexical-only " + lang + " lead: request input and a dangerous call co-occur on one line; no parsing, no sanitizer or validation "
                    "awareness, no cross-function tracking; needs manual review")
             add(_lead_id("LXU-", sfile, sline, sink.get("class")), _subsystem(sfile), f"{sfile}:{sline}", "TB-network", "lexical-" + str(cls), sfile, lim, f.get("id") or "JS-?")
+        sflows = (res or {}).get("flows_syntax", []) or []
+        if len(sflows) > LEAD_CAP:
+            stats["capped"].append(f"syntax-{lang}: {len(sflows) - LEAD_CAP} lead(s) over the cap of {LEAD_CAP} not integrated")
+        for f in sflows[:LEAD_CAP]:
+            stats["syntax_leads"] += 1
+            sink = f.get("sink") or {}
+            sfile, sline = str(sink.get("file") or ""), sink.get("line") or 0
+            cls = CLASS_BY_SINK.get(sink.get("class"), sink.get("class") or "unknown")
+            lim = ("syntax-heuristic " + lang + " lead: per-function name-based source-to-sink propagation with sanitizer recognition, or a "
+                   "file-scope token check (jwt/cookie flags); no cross-function or cross-file flow; needs manual review")
+            add(_lead_id("SXU-", sfile, sline, sink.get("class")), _subsystem(sfile), f"{sfile}:{sline}", "TB-network", "syntax-" + str(cls), sfile, lim, f.get("id") or "JSS-?")
 
     ledger["analysis_integration"] = dict(stats, note=("lead units are planned work items derived from heuristic analyses; they carry the analysis uncertainty in limitations, "
                                                        "hold no reviewed paths and no evidence, and say nothing about detection effectiveness"))

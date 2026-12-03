@@ -54,6 +54,18 @@ class LeadIntegration(unittest.TestCase):
             self.assertEqual(u["lead_refs"] and len(u["lead_refs"]), 1)
         self.assertIn("analysis_integration", self.ledger)
 
+    def test_syntax_leads_become_planned_units(self):
+        stats = COV.integrate_analysis(self.ledger, self.arch)
+        self.assertGreater(stats["syntax_leads"], 0)  # route.js innerHTML flow is a SYNTAX_CANDIDATE
+        sxu = [u for u in self.ledger["units"] if u["id"].startswith("SXU-")]
+        self.assertTrue(sxu)
+        for u in sxu:
+            self.assertEqual(u["status"], "planned", u["id"])
+            self.assertEqual(u["reviewed_paths"], [])
+            self.assertEqual(u["candidate_ids"], [])
+            self.assertIn("syntax-heuristic", u["limitations"])
+            self.assertTrue(u["attack_class"].startswith("syntax-"))
+
     def test_integration_is_idempotent(self):
         COV.integrate_analysis(self.ledger, self.arch)
         n = len(self.ledger["units"])
