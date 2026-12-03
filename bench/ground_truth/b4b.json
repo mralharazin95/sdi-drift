@@ -5,32 +5,98 @@
     "py-sql-injection": {
       "cwe": "CWE-89",
       "detector": "python-dataflow",
-      "vulnerable": {"min_tainted": 1},
-      "clean": {"max_tainted": 0}
+      "vulnerable": {
+        "min_tainted": 1
+      },
+      "clean": {
+        "max_tainted": 0
+      }
     },
     "py-command-injection": {
       "cwe": "CWE-78",
       "detector": "python-dataflow",
-      "vulnerable": {"min_tainted": 1},
-      "clean": {"max_tainted": 0}
+      "vulnerable": {
+        "min_tainted": 1
+      },
+      "clean": {
+        "max_tainted": 0
+      }
     },
     "py-path-traversal": {
       "cwe": "CWE-22",
       "detector": "python-dataflow",
-      "vulnerable": {"min_tainted": 1},
-      "clean": {"max_tainted": 0}
+      "vulnerable": {
+        "min_tainted": 1
+      },
+      "clean": {
+        "max_tainted": 0
+      }
     },
     "js-sql-injection": {
       "cwe": "CWE-89",
       "detector": "js-syntax-flow",
-      "vulnerable": {"min_candidates": 1, "sink_class": "sql-injection"},
-      "clean": {"max_candidates": 0}
+      "vulnerable": {
+        "min_candidates": 1,
+        "sink_class": "sql-injection"
+      },
+      "clean": {
+        "max_candidates": 0
+      }
     },
     "js-xss-dom": {
       "cwe": "CWE-79",
       "detector": "js-syntax-flow",
-      "vulnerable": {"min_candidates": 1, "sink_class": "xss-dom"},
-      "clean": {"max_candidates": 0}
+      "vulnerable": {
+        "min_candidates": 1,
+        "sink_class": "xss-dom"
+      },
+      "clean": {
+        "max_candidates": 0
+      }
+    },
+    "js-ssrf": {
+      "cwe": "CWE-918",
+      "detector": "js-syntax-flow",
+      "vulnerable": {
+        "min_candidates": 1,
+        "sink_class": "ssrf"
+      },
+      "clean": {
+        "max_candidates": 0
+      }
+    },
+    "js-open-redirect": {
+      "cwe": "CWE-601",
+      "detector": "js-syntax-flow",
+      "vulnerable": {
+        "min_candidates": 1,
+        "sink_class": "open-redirect"
+      },
+      "clean": {
+        "max_candidates": 0
+      }
+    },
+    "js-code-exec": {
+      "cwe": "CWE-95",
+      "detector": "js-syntax-flow",
+      "vulnerable": {
+        "min_candidates": 1,
+        "sink_class": "code-exec"
+      },
+      "clean": {
+        "max_candidates": 0
+      }
+    },
+    "js-command-injection": {
+      "cwe": "CWE-78",
+      "detector": "js-syntax-flow",
+      "vulnerable": {
+        "min_candidates": 1,
+        "sink_class": "command-injection"
+      },
+      "clean": {
+        "max_candidates": 0
+      }
     }
   }
 }

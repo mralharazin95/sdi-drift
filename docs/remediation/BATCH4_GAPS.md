@@ -30,7 +30,7 @@ These share one honest acceptance pattern; closing them is fixture work first, m
    with ground truth stored outside the fixture (same rule as LedgerLite). STARTED: tranche 1 lives at bench/fixtures/b4b/ with
    ground truth at bench/ground_truth/b4b.json, wired into the audit path by tests/test_b4b_fixtures.py through the deterministic
    detectors (python-dataflow, js-syntax-flow): py-sql-injection, py-command-injection, py-path-traversal, js-sql-injection,
-   js-xss-dom. These five cases measure DETECTOR behavior (fixture-tested); the attack-class registry entries they touch stay at
+   js-xss-dom; tranche 2 added js-ssrf, js-open-redirect, js-code-exec, js-command-injection (9 cases total, all behaving as labelled on first execution). These cases measure DETECTOR behavior (fixture-tested); the attack-class registry entries they touch stay at
    their current status: fixture-tested detector output is not real-agent detection measurement. Next tranches, grouped by upstream file:
    - AI-AND-LLM.md (indirect injection via retrieved content, tool-output trust, prompt-injection boundaries)
    - WEB-PROTOCOL-AND-AUTH.md (session fixation, JWT confusion, OAuth state/nonce, CSRF, header smuggling)
