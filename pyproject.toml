@@ -17,7 +17,7 @@ keywords = ["security", "sarif", "ai-coding-agents", "semgrep", "sast", "securit
 sdi-drift = "sdi_drift.cli:main"
 
 [tool.setuptools]
-packages = ["sdi_drift", "sdi_drift.interop"]
+packages = ["sdi_drift", "sdi_drift.interop", "sdi_drift.lang"]
 
 [tool.setuptools.package-data]
 sdi_drift = ["data/*.json"]

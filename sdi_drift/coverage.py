@@ -429,3 +429,50 @@ def revalidate(ledger: Dict, root: str, arch: Optional[Dict] = None) -> Dict:
             u["evidence"] = []
             reopened.append(u["id"])
     return {"ledger": new, "reopened": reopened}
+
+
+# ---------------------------------------------------------------- critic gaps (a coverage gap is NOT a vulnerability)
+
+def _safe_rel(path) -> str:
+    """A critic gap path is model-written text: accept only a plain repo-relative path, never absolute or parent-escaping."""
+    p = str(path or "").strip().replace("\\", "/")
+    if not p or p.startswith("/") or ".." in p.split("/") or "\x00" in p:
+        return ""
+    return p
+
+
+def gap_units(ledger: Dict, gap: Dict) -> List[str]:
+    """Ids of still-PLANNED units a critic gap points at: the gap path is a unit id, or the unit's source_ref/entry-point file, subsystem or
+    reviewed path. Units already covered/blocked/deferred/out of scope are not re-opened by a gap (a dispute of a covered claim goes through
+    incorrect_claims)."""
+    raw = str((gap or {}).get("path") or "").strip()
+    rel = _safe_rel(raw)
+    out = []
+    for u in ledger.get("units", []):
+        if u.get("status") != "planned":
+            continue
+        ep = str(u.get("entry_point") or "")
+        if raw == u["id"] or (rel and (rel == str(u.get("source_ref") or "") or ep == rel or ep.startswith(rel + ":") or rel in (u.get("reviewed_paths") or [])
+                                       or (rel == str(u.get("subsystem") or "") and rel != "(root)"))):
+            out.append(u["id"])
+    return sorted(set(out))
+
+
+def classify_gaps(ledger: Dict, gaps: List[Dict], hunted: set) -> List[Dict]:
+    """One resolution record per critic gap. States: `followed_up` (a bounded follow-up hunt was run on its unit(s); a hunt is not proof of
+    coverage and the unit status still comes only from the evidence gates), `unresolved_actionable` (it maps to planned unit(s) but no follow-up ran:
+    cap or budget), `unresolved_not_actionable` (it maps to no planned unit; it stays documented). Every record says it is a coverage gap, never a
+    finding."""
+    out = []
+    for g in gaps or []:
+        g = g if isinstance(g, dict) else {"path": str(g), "reason": ""}
+        ids = gap_units(ledger, g)
+        if ids and all(i in hunted for i in ids):
+            st = "followed_up"
+        elif ids:
+            st = "unresolved_actionable"
+        else:
+            st = "unresolved_not_actionable"
+        out.append({"path": str(g.get("path") or "")[:200], "reason": str(g.get("reason") or "")[:300], "state": st, "units": ids[:20],
+                    "kind": "coverage-gap", "is_finding": False})
+    return out

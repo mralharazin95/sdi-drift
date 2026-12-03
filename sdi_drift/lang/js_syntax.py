@@ -126,6 +126,48 @@ def _read_string(src, i, line, q):
     return Token("string", inner, line), end, line + inner.count("\n")
 
 
+def _skip_interpolation(src, k):
+    """Index just past the `}` that closes a ${ interpolation whose body starts at k. Braces inside string literals, nested template literals
+    (and their own ${}), and comments do not count (OWNER-R027): a character-level brace counter alone mis-ends on fn('}') and on nested templates."""
+    n = len(src)
+    depth = 1
+    while k < n and depth:
+        c = src[k]
+        if c in "'\"":
+            q = c
+            k += 1
+            while k < n and src[k] != q:
+                k += 2 if src[k] == "\\" else 1
+            k += 1
+            continue
+        if c == "`":
+            k += 1
+            while k < n and src[k] != "`":
+                if src[k] == "\\":
+                    k += 2
+                    continue
+                if src.startswith("${", k):
+                    k = _skip_interpolation(src, k + 2)
+                    continue
+                k += 1
+            k += 1
+            continue
+        if src.startswith("//", k):
+            while k < n and src[k] != "\n":
+                k += 1
+            continue
+        if src.startswith("/*", k):
+            e = src.find("*/", k + 2)
+            k = n if e < 0 else e + 2
+            continue
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+        k += 1
+    return k
+
+
 def _read_template(src, i, line):
     """Template literal; ${...} interpolations tokenized recursively."""
     n = len(src)
@@ -143,13 +185,7 @@ def _read_template(src, i, line):
             break
         if src.startswith("${", j):
             text_parts.append(src[buf_start:j])
-            depth, k = 1, j + 2
-            while k < n and depth:
-                if src[k] == "{":
-                    depth += 1
-                elif src[k] == "}":
-                    depth -= 1
-                k += 1
+            k = _skip_interpolation(src, j + 2)
             interp_src = src[j + 2:k - 1]
             interps.append(tokenize(interp_src))
             cur_line += src[j:k].count("\n")

@@ -74,7 +74,7 @@ class ReportFormats(unittest.TestCase):
         rep = O.report_markdown(res_with([], ledger), meta())
         self.assertIn("Coverage critic:", rep)
         self.assertIn("disputed coverage claims re-opened: 1", rep)
-        self.assertIn("gap: app.py - never reviewed", rep)
+        self.assertIn("coverage gap (not a vulnerability, not a finding; state not recorded): app.py - never reviewed", rep)
 
     def test_run_audit_persists_critic_gaps_in_ledger(self):
         repo = make_repo()

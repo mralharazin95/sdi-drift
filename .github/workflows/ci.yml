@@ -13,7 +13,42 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m unittest discover -s tests -v
+      - name: full suite (exit status preserved; skipped tests are listed below, see docs/remediation/SKIP_ACCOUNTING.md)
+        shell: bash
+        run: |
+          set +e
+          python -m unittest discover -s tests -v > /tmp/full.log 2>&1
+          rc=$?
+          cat /tmp/full.log
+          echo "---- skipped tests in this job (each must be accounted for in docs/remediation/SKIP_ACCOUNTING.md) ----"
+          grep -E "\.\.\. skipped" /tmp/full.log || echo "none skipped"
+          exit $rc
+  compat-validators:
+    # MANDATORY (closure part 3): the PINNED, unmodified Cloudflare validators (bench/compat/cloudflare-c1c8a8c, MIT) must really run against our exports.
+    # Node is installed explicitly so these tests cannot be skipped by a missing runtime; the gate rejects any skip and too few tests.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: node --version
+      - name: pinned validators + OWNER-R024..R028 regression tests (gate rejects failures, skips and too few tests)
+        run: bash r17/ci_gate.sh 40 /tmp/compat.log -- python3 -m unittest tests.test_compat_export tests.test_owner_r024_r028 tests.test_interop_cloudflare tests.test_critic_gaps -v
+  live-docker:
+    # MANDATORY: the real-daemon tests that skip wherever Docker is unusable. GitHub ubuntu-22.04 runners ship Docker; a skip here fails the job.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: docker version
+      - name: real Docker sandbox and agent-isolation tests (gate rejects failures and skips)
+        run: bash r17/ci_gate.sh 4 /tmp/docker.log -- python3 -m unittest tests.test_evidence.RealDocker tests.test_agentiso.RealDaemon -v
   live-isolation:
     # R-17 reference isolation acceptance tests with REAL bubblewrap namespaces (dummy credentials, harmless fixtures, no production secrets).
     # Mandatory: a failing test fails the job, a SKIPPED test fails the job, and the unittest exit status is preserved (no pipe can mask it).
@@ -64,6 +99,8 @@ jobs:
           python-version: "3.12"
       - run: pip install bandit
       - run: bandit -r sdi_drift -ll
+      - name: bandit-dependent tests (skip when bandit is missing; here they are mandatory)
+        run: bash r17/ci_gate.sh 3 /tmp/realfix.log -- python -m unittest tests.test_realfix -v
   live-semgrep:
     runs-on: ubuntu-latest
     steps:
@@ -72,7 +109,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install semgrep
-      - run: SDI_REAL_SEMGREP=1 python -m unittest tests.test_sarif_html.LiveSemgrep -v
+      - run: SDI_REAL_SEMGREP=1 bash r17/ci_gate.sh 1 /tmp/semgrep.log -- python -m unittest tests.test_sarif_html.LiveSemgrep -v
   live-tools:
     # real scanners against the seeded demo app: proves the adapters work with current tool output
     runs-on: ubuntu-latest
@@ -89,7 +126,7 @@ jobs:
           curl -sSL https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64 -o "$HOME/bin/osv-scanner"
           chmod +x "$HOME/bin/osv-scanner"
           echo "$HOME/bin" >> "$GITHUB_PATH"
-      - run: SDI_LIVE_TOOLS=1 python -m unittest tests.test_scan.Live -v
+      - run: SDI_LIVE_TOOLS=1 bash r17/ci_gate.sh 1 /tmp/live.log -- python -m unittest tests.test_scan.Live -v
   live-iac:
     # real hadolint and trivy against a seeded IaC fixture (P1.4); also validates SARIF output against the official OASIS schema
     runs-on: ubuntu-latest
@@ -110,4 +147,4 @@ jobs:
           "$HOME/bin/trivy" --version
       - name: official SARIF schema
         run: curl -sSL https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json -o "$RUNNER_TEMP/sarif-schema.json"
-      - run: SDI_SARIF_SCHEMA="$RUNNER_TEMP/sarif-schema.json" SDI_LIVE_IAC=1 python -m unittest tests.test_stage4 -v
+      - run: SDI_SARIF_SCHEMA="$RUNNER_TEMP/sarif-schema.json" SDI_LIVE_IAC=1 bash r17/ci_gate.sh 25 /tmp/iac.log -- python -m unittest tests.test_stage4 -v

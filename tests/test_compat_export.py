@@ -57,8 +57,7 @@ class PinnedValidators(Base):
     def test_pinned_findings_validator_accepts_the_export(self):
         res = self.go(Probe(doc_for, delay=0.0), concurrency=1)
         doc = C.export_findings(res.candidates)
-        seen = set()
-        doc = [x for x in doc if not (x["fingerprint"] in seen or seen.add(x["fingerprint"]))]  # the pinned validator requires unique fingerprints
+        # no test-side dedup: the exporter itself guarantees unique, sorted fingerprints (OWNER-R028)
         r = run_validator("validate-findings.cjs", doc)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("PASS", r.stdout)

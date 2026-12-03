@@ -758,13 +758,14 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
                 continue
             wrong |= set(cdoc.get("incorrect_claims", []))
             gaps_acc.extend(cdoc.get("gaps", []))
+            gap_ids = {i for g in cdoc.get("gaps", []) for i in COV.gap_units(ledger, g)}   # an actionable critic gap can drive the bounded follow-up hunt
             for u in ledger["units"]:
                 if u["id"] in wrong and u["status"] == "covered":
                     u["status"], u["limitations"] = "planned", "critic disputed this coverage claim"
             fu = COV.follow_up(ledger, arch)          # unexamined scope becomes explicit planned units
             ledger["units"] = fu["ledger"]["units"]
             if followup_done < followup_cap:
-                todo = [u for u in ledger["units"] if u["status"] == "planned" and u["id"] not in attempted and (u["id"] in fu["added"] or u["id"] in wrong)]
+                todo = [u for u in ledger["units"] if u["status"] == "planned" and u["id"] not in attempted and (u["id"] in fu["added"] or u["id"] in wrong or u["id"] in gap_ids)]
                 if todo and budget.can_spend(1):
                     followup_done += 1
                     start = len(cands)
@@ -778,7 +779,8 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
             det = A.critic(ledger, arch)
         ledger["critic"] = {"rounds": spec["critic_calls"], "disputed_claims": sorted(wrong),
                             "gaps": gaps_acc[:100],
-                            "note": "gaps and disputes reported by the critic role; a gap listed here is open work, not a finding"}
+                            "gap_resolution": COV.classify_gaps(ledger, gaps_acc[:100], attempted),
+                            "note": "gaps and disputes reported by the critic role; a gap listed here is a COVERAGE gap and open work, never a vulnerability and never a finding"}
         if derived:
             res.incomplete_reasons += [f"candidate/unit association: {e}" for e in COV.link_candidates(ledger, cands)[:5]]
         # final verification of records that survived
@@ -945,8 +947,9 @@ def report_markdown(res: RunResult, meta: Dict) -> str:
     if crit:
         L += ["Coverage critic:", ""]
         L += [f"- rounds: {crit['rounds']}; disputed coverage claims re-opened: {len(crit['disputed_claims'])}"]
+        res_by = {(r.get("path"), r.get("reason")): r.get("state") for r in crit.get("gap_resolution", []) if isinstance(r, dict)}
         for g in crit["gaps"][:10]:
-            L += [f"- gap: {_one_line(g.get('path', ''), 160)} - {_one_line(g.get('reason', ''), 200)}"]
+            L += [f"- coverage gap (not a vulnerability, not a finding; {res_by.get((str(g.get('path') or '')[:200], str(g.get('reason') or '')[:300]), 'state not recorded').replace('_', ' ')}): {_one_line(g.get('path', ''), 160)} - {_one_line(g.get('reason', ''), 200)}"]
         if len(crit["gaps"]) > 10:
             L += [f"- ... and {len(crit['gaps']) - 10} more gaps (see coverage-ledger.json)"]
         L += [""]

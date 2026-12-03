@@ -48,9 +48,18 @@ _ASSIGN_SINKS = {  # name.attr = tainted
     "href": "open-redirect",
     "dangerouslySetInnerHTML": "xss-dom",
 }
-_SANITIZERS = {"encodeURIComponent", "encodeURI", "escape", "parseInt",
-               "parseFloat", "Number", "String", "sanitize", "escapeHtml",
-               "clean", "validate"}
+_INJECTION = {"sql-injection", "command-injection", "code-exec", "xss-dom", "ssrf", "open-redirect"}
+# Context-sensitive sanitizer table (OWNER-R026). A sanitizer neutralizes only the sink classes listed; for every other class the value stays
+# tainted. Names whose semantics this layer cannot know (sanitize, clean, validate, String, escape, encodeURI) clear NOTHING: an unverified
+# control is a thing to review, never an assumption. Numeric conversion mitigates injection but keeps attacker provenance.
+_SANITIZER_CLEARS: Dict[str, Set[str]] = {
+    "parseInt": set(_INJECTION), "parseFloat": set(_INJECTION), "Number": set(_INJECTION),
+    "encodeURIComponent": {"xss-dom", "open-redirect"},
+    "escapeHtml": {"xss-dom"},
+}
+_SANITIZERS = set(_SANITIZER_CLEARS)
+_NUMERIC = {"parseInt", "parseFloat", "Number"}
+_QUALIFIED_CLEARS = {"DOMPurify.sanitize": {"xss-dom"}}
 
 LEVEL_TEXT = (
     "syntax-heuristic flow: within a single function body only; name-based "
@@ -120,6 +129,10 @@ def _is_source(tokens: List[Token]) -> Set[str]:
     """Roots observed in this token list that are source-grounded."""
     roots: Set[str] = set()
     for i, t in enumerate(tokens):
+        if t.kind == "template":
+            for part in t.parts:
+                roots |= _is_source(part)
+            continue
         if t.kind != "ident":
             continue
         if t.text in _GLOBAL_SOURCES:
@@ -129,63 +142,105 @@ def _is_source(tokens: List[Token]) -> Set[str]:
             if tokens[i + 1].text == "." and tokens[i + 2].kind == "ident" \
                     and tokens[i + 2].text in _SOURCE_ATTRS:
                 roots.add(t.text + "." + tokens[i + 2].text)
-        for part in getattr(t, "parts", []) or []:
-            roots |= _is_source(part)
-        if t.kind == "template":
-            for part in t.parts:
-                roots |= _is_source(part)
     return roots
 
 
-def _tainted_names(tokens: List[Token], tainted: Set[str]) -> bool:
+def _tainted_idents(tokens: List[Token], tainted: Dict[str, Set[str]]) -> List[str]:
+    out: List[str] = []
     for t in tokens:
         if t.kind == "ident" and t.text in tainted:
-            return True
-        if t.kind == "template":
+            out.append(t.text)
+        elif t.kind == "template":
             for part in t.parts:
-                if _tainted_names(part, tainted):
-                    return True
+                out.extend(_tainted_idents(part, tainted))
+    return out
+
+
+def _tainted_names(tokens: List[Token], tainted) -> bool:
+    return bool(_tainted_idents(tokens, tainted))
+
+
+def _live_for(tokens: List[Token], tainted: Dict[str, Set[str]], sink_class: str) -> bool:
+    """Does a source, or a tainted name NOT sanitized for this sink class, reach these tokens?"""
+    if _is_source(tokens):
+        return True
+    return any(sink_class not in tainted[n] for n in _tainted_idents(tokens, tainted))
+
+
+def _spans(tokens: List[Token], open_idx: int) -> bool:
+    """True when the paren opened at open_idx closes at the LAST token, so the call is the whole value."""
+    depth = 0
+    for i in range(open_idx, len(tokens)):
+        if tokens[i].text == "(" and tokens[i].kind == "punct":
+            depth += 1
+        elif tokens[i].text == ")" and tokens[i].kind == "punct":
+            depth -= 1
+            if depth == 0:
+                return i == len(tokens) - 1
     return False
 
 
-def _sanitized(tokens: List[Token]) -> Optional[str]:
-    """Whole value wrapped in one recognized sanitizer call? Return its name."""
-    if len(tokens) >= 3 and tokens[0].kind == "ident" \
-            and tokens[0].text in _SANITIZERS and tokens[1].text == "(" \
-            and tokens[-1].text == ")":
-        return tokens[0].text
-    # DOMPurify.sanitize(x) style
-    if len(tokens) >= 5 and tokens[0].kind == "ident" and tokens[1].text == "." \
-            and tokens[2].kind == "ident" and tokens[2].text in _SANITIZERS \
-            and tokens[3].text == "(" and tokens[-1].text == ")":
-        return tokens[0].text + "." + tokens[2].text
+def _sanitized(tokens: List[Token]) -> Optional[Tuple[str, Set[str]]]:
+    """(name, sink classes neutralized) when the WHOLE value is one recognized sanitizer call, else None. A call that is only the first operand
+    of a larger expression does not count (OWNER-R026)."""
+    if len(tokens) >= 3 and tokens[0].kind == "ident" and tokens[0].text in _SANITIZER_CLEARS \
+            and tokens[1].text == "(" and _spans(tokens, 1):
+        return tokens[0].text, set(_SANITIZER_CLEARS[tokens[0].text])
+    if len(tokens) >= 5 and tokens[0].kind == "ident" and tokens[1].text == "." and tokens[2].kind == "ident" \
+            and tokens[3].text == "(" and tokens[0].text + "." + tokens[2].text in _QUALIFIED_CLEARS and _spans(tokens, 3):
+        q = tokens[0].text + "." + tokens[2].text
+        return q, set(_QUALIFIED_CLEARS[q])
     return None
 
 
-def _flow(stmts: List[Statement], scope_label: str) -> List[dict]:
-    tainted: Set[str] = set()
+def _taint_state(stmts: List[Statement]) -> Dict[str, Set[str]]:
+    """name -> sink classes already neutralized for it. A name stays in the map after sanitization: provenance is kept, only the classes the
+    sanitizer actually covers are cleared."""
+    tainted: Dict[str, Set[str]] = {}
     for a in assignments(stmts):
         if _is_source(a.value_tokens):
-            tainted.add(a.name)
+            san = _sanitized(a.value_tokens)
+            tainted[a.name] = set(san[1]) if san else set()
+    for s_ in stmts:
+        for a in assignments([s_]):
+            idents = _tainted_idents(a.value_tokens, tainted)
+            if not idents or _is_source(a.value_tokens):
+                continue
+            san = _sanitized(a.value_tokens)
+            if san:
+                inner = [tainted[n] for n in idents]
+                base = set.intersection(*inner) if inner else set()
+                cleared = set(san[1]) | base
+            else:
+                cleared = set.intersection(*[tainted[n] for n in idents])
+            if a.name in tainted and not san:
+                cleared = cleared & tainted[a.name]     # never let a later assignment clear more than before
+            tainted[a.name] = cleared
+    return tainted
+
+
+def provenance_after_sanitizers(src: str) -> Dict[str, List[str]]:
+    """scope label -> names whose attacker provenance is still tracked (even where some sink classes are cleared). Informational."""
+    stmts = split_statements(tokenize(src))
+    out: Dict[str, List[str]] = {}
+    for fn in function_scopes(stmts):
+        label = fn["name"] or "<anonymous@%d>" % fn["line"]
+        out[label] = sorted(_taint_state(split_statements(fn["body"])))
+    return out
+
+
+def _flow(stmts: List[Statement], scope_label: str) -> List[dict]:
+    tainted = _taint_state(stmts)
     out: List[dict] = []
     for s in stmts:
         ts = s.tokens
-        # propagate
-        for a in assignments([s]):
-            if a.name in tainted and _sanitized(a.value_tokens):
-                tainted.discard(a.name)
-                continue
-            if a.name not in tainted and _tainted_names(a.value_tokens, tainted):
-                if not _sanitized(a.value_tokens):
-                    tainted.add(a.name)
-        # sinks: calls  .sink( ... ) or bare sink( ... )
         for i, t in enumerate(ts):
             if t.kind != "ident" or t.text not in _SINKS:
                 continue
             if i + 1 >= len(ts) or ts[i + 1].text != "(":
                 continue
             args, _ = _call_args(ts, i + 1)
-            if _tainted_names(args, tainted) or _is_source(args):
+            if _live_for(args, tainted, _SINKS[t.text]):
                 out.append({
                     "sink_class": _SINKS[t.text],
                     "sink": t.text,
@@ -194,15 +249,15 @@ def _flow(stmts: List[Statement], scope_label: str) -> List[dict]:
                     "level": "syntax-heuristic",
                     "status": "CANDIDATE",
                 })
-        # assignment sinks: x.innerHTML = tainted
         for i in range(len(ts) - 3):
             if (ts[i].kind == "ident" or ts[i].text == ")") \
                     and ts[i + 1].text == "." \
                     and ts[i + 2].kind == "ident" \
                     and ts[i + 2].text in _ASSIGN_SINKS and ts[i + 3].text == "=":
-                if _tainted_names(ts[i + 4:], tainted) or _is_source(ts[i + 4:]):
+                cls = _ASSIGN_SINKS[ts[i + 2].text]
+                if _live_for(ts[i + 4:], tainted, cls):
                     out.append({
-                        "sink_class": _ASSIGN_SINKS[ts[i + 2].text],
+                        "sink_class": cls,
                         "sink": ts[i].text + "." + ts[i + 2].text,
                         "function": scope_label,
                         "line": ts[i].line,
