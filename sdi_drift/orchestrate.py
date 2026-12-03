@@ -544,6 +544,9 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
             for ac in pb_full[p["id"]]["attack_classes"][:2]:
                 ledger["units"].append(A.new_unit(f"{p['id']}:{ac}", p["id"], "see recon entry points", "untrusted input -> application", ac))
         res.incomplete_reasons.append("fallback coverage units used: architecture-aware coverage was not available for this source")
+    integ = COV.integrate_analysis(ledger, arch)   # data-flow, business-logic and lexical leads become explicit planned units (never coverage)
+    if integ["capped"]:
+        res.incomplete_reasons += ["analysis-lead integration capped: " + c for c in integ["capped"]]
     SYN = {"sql-injection": ["injection"], "command-injection": ["injection"], "code-injection": ["injection"], "template-injection": ["injection", "xss"],
            "path-traversal": ["injection", "file-upload"], "ssrf": ["ssrf"], "unsafe-deserialization": ["injection"],
            "authentication-authorization": ["token-validation", "privilege-escalation", "idor", "missing-function-check"]}

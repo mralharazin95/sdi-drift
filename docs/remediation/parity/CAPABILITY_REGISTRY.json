@@ -2853,7 +2853,7 @@
    "name": "Coverage-driven vulnerability hunting",
    "upstream_reference": "HUNTING.md Phase 2",
    "required_behavior": "Hunt against a deterministic coverage ledger",
-   "current_implementation": "sdi_drift/coverage.py (derive_units, seed_ledger, link_candidates) and orchestrate.run_audit waves",
+   "current_implementation": "sdi_drift/coverage.py (derive_units, seed_ledger, link_candidates, integrate_analysis: taint, business-logic and lexical leads become explicit planned units with their uncertainty recorded, never coverage) and orchestrate.run_audit waves",
    "status": "IMPLEMENTED_UNIT_TESTED",
    "priority": "P1",
    "dependencies": [
@@ -2862,10 +2862,11 @@
    "acceptance_criteria": "Real-agent run on the frozen fixture",
    "automated_test_evidence": [
     "tests/test_orchestrate.py",
-    "tests/test_audit.py"
+    "tests/test_audit.py",
+    "tests/test_coverage_integration.py"
    ],
    "real_agent_validation": "NOT_RUN",
-   "limitations": "Only scripted test adapters have run it"
+   "limitations": "Only scripted test adapters have run it; analysis leads come from heuristics and add planned work, not detection coverage"
   },
   {
    "id": "CAP-P10",

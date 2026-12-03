@@ -184,7 +184,8 @@ class Flow(Base):
     def test_ledger_is_architecture_derived_with_stable_ids_and_explicit_unknowns(self):
         res = self.run_it(responder())
         self.assertEqual(res.ledger["basis"], "architecture-derived")
-        self.assertTrue(all(u["id"].startswith("CU-") for u in res.ledger["units"]))
+        from sdi_drift import coverage as COV
+        self.assertTrue(all(u["id"].startswith(("CU-",) + COV.LEAD_PREFIXES) for u in res.ledger["units"]))   # CU- architecture units plus integrated analysis-lead units
         self.assertNotIn("see recon entry points", [u["entry_point"] for u in res.ledger["units"]])
         self.assertIn("undetermined_areas", res.ledger)
         again = self.run_it(responder())

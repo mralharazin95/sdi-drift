@@ -64,6 +64,91 @@ def seed_ledger(arch: Dict, profile: str = "standard") -> Dict:
     return {"schema": A.LEDGER_SCHEMA, "profile": profile, "architecture_root": arch.get("root"), "units": derive_units(arch, profile)}
 
 
+# --- analysis-lead integration (NEW-30) -----------------------------------------------------------------------------------------------
+# Deterministic analyses (Python taint, business-logic heuristics, lexical JS/TS) produce leads. Folding them into the ledger makes each
+# lead an explicit planned unit: examined paths, attack class, trust boundary, validation evidence (none yet), unresolved uncertainty and
+# deferred scope are all recorded on the unit. A lead is never coverage: units start `planned` with empty reviewed_paths and evidence, so
+# integration can only make the ledger more conservative, never inflate it. Ids are deterministic, so re-integrating is idempotent.
+LEAD_PREFIXES = ("DFU-", "BLU-", "LXU-")
+LEAD_CAP = 300  # per kind; the cap is recorded, never silent
+
+
+def _lead_id(prefix: str, *parts) -> str:
+    return prefix + hashlib.sha256("\x1f".join(str(p) for p in parts).encode("utf-8")).hexdigest()[:12]
+
+
+def integrate_analysis(ledger: Dict, arch: Dict) -> Dict:
+    """Fold the architecture's analysis leads into the ledger as explicit planned units. Returns per-kind counts. Never sets covered,
+    never attaches candidate_ids (only the existing evidence gates do that), never removes or downgrades an existing unit."""
+    units = ledger.setdefault("units", [])
+    have = {u["id"] for u in units}
+    stats = {"dataflow_leads": 0, "business_logic_leads": 0, "lexical_leads": 0, "units_added": 0, "units_existing": 0, "capped": []}
+
+    def add(uid, sub, ep, tb, cls, ref, limits, lead):
+        if uid in have:
+            stats["units_existing"] += 1
+            return
+        u = A.new_unit(uid, sub, ep, tb, cls, requirements=[f"validate or reject lead {lead} with traced or executed evidence; a heuristic lead is not a finding"])
+        u["source_ref"] = ref
+        u["lead_refs"] = [lead]
+        u["limitations"] = limits
+        units.append(u)
+        have.add(uid)
+        stats["units_added"] += 1
+
+    df = arch.get("taint_analysis") or {}
+    flows = df.get("flows", []) or []
+    if len(flows) > LEAD_CAP:
+        stats["capped"].append(f"dataflow: {len(flows) - LEAD_CAP} lead(s) over the cap of {LEAD_CAP} not integrated")
+    for f in flows[:LEAD_CAP]:
+        stats["dataflow_leads"] += 1
+        sink, src = f.get("sink") or {}, f.get("source") or {}
+        sfile, sline = str(sink.get("file") or ""), sink.get("line") or 0
+        cls = CLASS_BY_SINK.get(sink.get("class"), sink.get("class") or "unknown")
+        tb = (f.get("trust_boundary") or {}).get("from") or "TB-" + str(src.get("kind") or "unknown")
+        st = f.get("state") or "UNKNOWN"
+        if st == "TAINTED":
+            lim = "heuristic taint lead, unvalidated: no sanitization seen on this path; it is a candidate to check, not a finding and not coverage"
+        elif st == "NUMERIC_PROVENANCE":
+            lim = "numeric conversion keeps attacker provenance: injection is mitigated but the attacker still chooses the value; authorization, ownership, quota or size must be checked separately"
+        else:  # SANITIZED, VALIDATED, MITIGATED: a control appears to exist; review the control, never assume it works
+            lim = f"heuristic state {st}: a control appears to apply to this flow; review the control instead of assuming it works"
+        if f.get("controls_not_applicable"):
+            lim += "; a control exists but does not apply to this sink class: " + ", ".join(f["controls_not_applicable"][:3])
+        if f.get("mitigation"):
+            lim += "; " + str(f["mitigation"])
+        add(_lead_id("DFU-", sfile, sline, sink.get("class"), st, src.get("file"), src.get("line"), src.get("expression")), _subsystem(sfile), f"{sfile}:{sline}", tb, cls, sfile, lim, f.get("id") or "DF-?")
+
+    bl = arch.get("business_logic") or {}
+    cands = bl.get("candidates", []) or []
+    if len(cands) > LEAD_CAP:
+        stats["capped"].append(f"business-logic: {len(cands) - LEAD_CAP} candidate(s) over the cap of {LEAD_CAP} not integrated")
+    for c in cands[:LEAD_CAP]:
+        stats["business_logic_leads"] += 1
+        cfile = str(c.get("file") or "")
+        lim = f"business-logic heuristic candidate ({c.get('basis', 'heuristic')}): {c.get('reason', '')}"
+        if c.get("cannot_see"):
+            lim += "; not seen by this analysis: " + str(c["cannot_see"])
+        add(_lead_id("BLU-", cfile, c.get("line"), c.get("kind"), c.get("function")), _subsystem(cfile), f"{cfile}:{c.get('function') or c.get('line')}", "TB-application", str(c.get("kind") or "business-logic").lower(), cfile, lim, c.get("id") or "BL-?")
+
+    for lang, res in (arch.get("lexical_analysis") or {}).items():
+        lflows = (res or {}).get("flows", []) or []
+        if len(lflows) > LEAD_CAP:
+            stats["capped"].append(f"lexical-{lang}: {len(lflows) - LEAD_CAP} lead(s) over the cap of {LEAD_CAP} not integrated")
+        for f in lflows[:LEAD_CAP]:
+            stats["lexical_leads"] += 1
+            sink = f.get("sink") or {}
+            sfile, sline = str(sink.get("file") or ""), sink.get("line") or 0
+            cls = CLASS_BY_SINK.get(sink.get("class"), sink.get("class") or "unknown")
+            lim = ("lexical-only " + lang + " lead: request input and a dangerous call co-occur on one line; no parsing, no sanitizer or validation "
+                   "awareness, no cross-function tracking; needs manual review")
+            add(_lead_id("LXU-", sfile, sline, sink.get("class")), _subsystem(sfile), f"{sfile}:{sline}", "TB-network", "lexical-" + str(cls), sfile, lim, f.get("id") or "JS-?")
+
+    ledger["analysis_integration"] = dict(stats, note=("lead units are planned work items derived from heuristic analyses; they carry the analysis uncertainty in limitations, "
+                                                       "hold no reviewed paths and no evidence, and say nothing about detection effectiveness"))
+    return stats
+
+
 def check_against_architecture(ledger: Dict, arch: Dict) -> List[str]:
     """Deterministic: a ledger must contain every unit the architecture derives for its profile (nothing silently dropped) and may not
     claim a unit for an entry point that does not exist. Units for extra scope are allowed only if explicit."""
@@ -79,8 +164,13 @@ def check_against_architecture(ledger: Dict, arch: Dict) -> List[str]:
         if u is None:
             errs.append(f"derived unit {d['id']} ({d['entry_point']} / {d['attack_class']}) is missing from the ledger; dropped scope must be recorded as out_of_scope or deferred with a reason, not removed")
     known = {f"{e['file']}:{e.get('function')}" for e in arch.get("entry_points_ast", []) or []}
+    known_files = set(arch.get("source_paths", []) or [])
     for u in ledger["units"]:
-        if u["id"].startswith("CU-") and u.get("attack_class") != "unreviewed-source" and u.get("attack_class") != "boundary-review" and u["entry_point"] not in known:
+        if u["id"].startswith(LEAD_PREFIXES):
+            ref = str(u.get("source_ref") or "")
+            if not ref or (known_files and ref not in known_files):
+                errs.append(f"lead unit {u['id']} references source {ref[:60]!r} that the architecture does not contain")
+        elif u["id"].startswith("CU-") and u.get("attack_class") != "unreviewed-source" and u.get("attack_class") != "boundary-review" and u["entry_point"] not in known:
             errs.append(f"unit {u['id']} names entry point {u['entry_point']} that the architecture does not contain")
     return errs
 
