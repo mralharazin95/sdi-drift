@@ -20,7 +20,8 @@ def make_repo():
 
 
 GOOD = {"file": "app.py", "line": 5, "cwe": "CWE-639", "severity": "high", "rule_id": "idor", "title": "No ownership check", "message": "m",
-        "affected_component": "o()", "lower_trust_principal": "any logged-in user", "security_boundary": "tenant isolation", "affected_resource": "orders", "root_cause": "no owner compare", "source_trace": "route->db.get", "preconditions": "login", "existing_mitigations": "none", "demonstrated_impact": "read other orders", "validation_limitations": "not run"}
+        "affected_component": "o()", "lower_trust_principal": "any logged-in user", "security_boundary": "tenant isolation", "affected_resource": "orders", "root_cause": "no owner compare", "source_trace": "route->db.get", "preconditions": "login", "existing_mitigations": "none", "demonstrated_impact": "read other orders", "validation_limitations": "not run",
+        "reproduction_evidence": "none yet: not executed; steps: GET /orders/<other-id> with a second account", "source_revision": "stamped-by-orchestrator"}
 
 
 def responder(hunt=None, validate=None, critic=None, final=None, log=None, any_hunter=False):
@@ -81,6 +82,9 @@ class Flow(Base):
         self.assertEqual(res.agents_launched, len(log))
         rep = open(os.path.join(self.out, "REPORT.md")).read()
         self.assertIn("SIMULATED RUN", rep); self.assertIn("No confirmed vulnerability does not mean", rep)
+        det = open(os.path.join(self.out, "FINDINGS-DETAIL.md")).read(); nv = open(os.path.join(self.out, "NEEDS-VALIDATION.md")).read()
+        self.assertIn("unverified candidate", det); self.assertNotIn("status: confirmed", det)
+        self.assertIn("missing:", nv); self.assertIn("no trusted reproduction recorded", nv)
         meta = json.load(open(os.path.join(self.out, "run-metadata.json")))
         self.assertTrue(meta["simulated"]); self.assertIn("not independent evaluations", meta["independence"])
         # artifacts feed emit_findings; the result is needs_validation, not confirmed
@@ -88,6 +92,15 @@ class Flow(Base):
         r = subprocess.run([sys.executable, EMIT, os.path.join(self.out, "candidates.json"), out], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.load(open(out))["findings"][0]["verdict"], "needs_validation")
+
+    def test_report_files_treat_agent_text_as_data(self):
+        res = O.RunResult.__new__(O.RunResult)
+        res.candidates = [{"title": "x`\n# Injected heading\n- [ ] link", "file": "a.py", "line": 3, "cwe": "CWE-1", "severity": "high", "root_cause": "r" * 5000,
+                           "verifier": {"verdict": "needs_validation"}}]
+        det, nv = O.detail_markdown(res), O.needs_validation_markdown(res)
+        for t in (det, nv):
+            self.assertNotIn("\n# Injected", t); self.assertNotIn("`", t)
+        self.assertLess(len(det), 3000)
 
     def test_agent_claiming_confirmed_is_ignored(self):
         res = self.run_it(responder(validate={"verdict": "confirmed", "notes": "trust me"}))
@@ -172,7 +185,8 @@ class Flow(Base):
     def test_ledger_is_architecture_derived_with_stable_ids_and_explicit_unknowns(self):
         res = self.run_it(responder())
         self.assertEqual(res.ledger["basis"], "architecture-derived")
-        self.assertTrue(all(u["id"].startswith("CU-") for u in res.ledger["units"]))
+        from sdi_drift import coverage as COV
+        self.assertTrue(all(u["id"].startswith(("CU-",) + COV.LEAD_PREFIXES) for u in res.ledger["units"]))   # CU- architecture units plus integrated analysis-lead units
         self.assertNotIn("see recon entry points", [u["entry_point"] for u in res.ledger["units"]])
         self.assertIn("undetermined_areas", res.ledger)
         again = self.run_it(responder())

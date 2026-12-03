@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import hmac as _hmac
 import json
 import os
 import re
@@ -218,26 +219,31 @@ def scan_gates(base: Snapshot, cur: Snapshot, targets: Set[str]) -> List[str]:
 
 # ---------------------------------------------------------------- ledger
 class Ledger:
-    def __init__(self, path: str):
-        self.path, self.prev = path, "0" * 64
+    def __init__(self, path: str, key: Optional[bytes] = None):
+        self.path, self.prev, self.key = path, "0" * 64, key
         os.makedirs(os.path.dirname(path), exist_ok=True)
         open(path, "w").close()
 
     def add(self, entry: dict) -> dict:
         entry = dict(entry, prev_hash=self.prev, ts=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
         entry["hash"] = sha(json.dumps(entry, sort_keys=True))
+        if self.key:   # authenticated chain: a hash chain alone can be recomputed by anyone who edits the file
+            entry["mac"] = _hmac.new(self.key, entry["hash"].encode(), hashlib.sha256).hexdigest()
         self.prev = entry["hash"]
         with open(self.path, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, sort_keys=True) + "\n")
         return entry
 
 
-def verify_ledger(path: str) -> bool:
+def verify_ledger(path: str, key: Optional[bytes] = None) -> bool:
+    """With `key`, every entry must also carry a valid MAC (authenticated); without it only the hash chain is checked."""
     prev = "0" * 64
     for line in open(path, encoding="utf-8"):
         e = json.loads(line)
-        h = e.pop("hash")
+        h, mac = e.pop("hash"), e.pop("mac", None)
         if e["prev_hash"] != prev or sha(json.dumps(e, sort_keys=True)) != h:
+            return False
+        if key and not (isinstance(mac, str) and _hmac.compare_digest(mac, _hmac.new(key, h.encode(), hashlib.sha256).hexdigest())):
             return False
         prev = h
     return True
@@ -268,6 +274,7 @@ class FixConfig:
     sandbox_image: str = "python:3.12-slim"
     also_scan_cmds: List[str] = field(default_factory=list)  # extra scanners that must agree (SARIF, same {src}/{out} contract)
     revert_check: bool = True
+    evidence_key: Optional[bytes] = field(default=None, repr=False)  # signs the ledger (MAC); never written to reports
     playbook_gate: bool = True  # reject patches that match a forbidden pattern of a targeted CWE's playbook
 
 
@@ -286,7 +293,7 @@ def fix(cfg: FixConfig) -> dict:
     w = cfg.weights or Weights()
     out_dir = os.path.abspath(cfg.out_dir)
     os.makedirs(out_dir, exist_ok=True)
-    ledger = Ledger(os.path.join(out_dir, "ledger.jsonl"))
+    ledger = Ledger(os.path.join(out_dir, "ledger.jsonl"), cfg.evidence_key)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     branch = f"sdi-drift/fix-{stamp}-{uuid.uuid4().hex[:6]}"
     stale = os.path.join(out_dir, "fix-report.json")

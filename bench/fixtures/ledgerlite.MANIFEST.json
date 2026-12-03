@@ -1,0 +1,11 @@
+{
+ "files": {
+  "ledgerlite/__init__.py": "fbd1334864e188bd9932bb8d2876acb00051bb8c844586a1ecf89be967ea940e",
+  "ledgerlite/files.py": "56a1352db20345f710516ca39e3e13ad679895244bd6661ffc340f3098a62dfb",
+  "ledgerlite/session.py": "a11a569582a276204a124b0a68a6d9ff37055f2dd797a1736840ad474253cc13",
+  "ledgerlite/store.py": "e86ebafd44c24f13118ab38fde728fbe1654f5e6d25167d1f862b0bcaebbdc74",
+  "ledgerlite/tools.py": "7d9a02292285a61a6cdfd66039f382958fd54d82fe3399675121c1fea21e821a",
+  "tests/test_ledgerlite.py": "964e09f7602e92ea9be047f7a65a03c93b71d58a49080f1db252b32b9cf18859"
+ },
+ "tree_sha256": "577e7f93fa8041de9263d13f60ea66ce8bfad5f896fd4d385b46c0a411514fbb"
+}

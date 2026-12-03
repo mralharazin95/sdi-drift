@@ -1,0 +1,73 @@
+{
+  "_note": "Pins recorded from the public GitHub API/raw files on 2026-12-03. Nothing has been executed against them. Model, agent CLI version, scanner versions and image digests are NOT pinned yet and remain operator decisions.",
+  "competitor": {
+    "name": "cloudflare/security-audit-skill",
+    "url": "https://github.com/cloudflare/security-audit-skill",
+    "default_branch": "main",
+    "commit": "c1c8a8c1471069fb0e188eeaff69b8e8db6564a8",
+    "license": "MIT (Copyright (c) 2025-2026 Cloudflare, Inc.)",
+    "files_sha256": {
+      "LICENSE": "e598e694aa506650c7192d5ea3be0e50aca0d356ea00551c53429f0b01eb6391",
+      "README.md": "55e793bbea3563f8246735997c07aaee360e043eeb626f0b56ea6161c8618ae7",
+      "skills/security-audit/SKILL.md": "5e3e96a1e438d8f35fef0a1e38f02d4f00e2bdf910401b7dfe00e6779c6dac85",
+      "skills/security-audit/report-schema.json": "6575c9de4a62255699ea052ebf9a49ebfb373a32891bcd89af6f55cc84b35519"
+    },
+    "relevant_configuration": {
+      "form": "agent skill (markdown prompts plus zero-dependency node validators), not a standalone program; it needs a host coding agent with a sub-agent (task) mechanism",
+      "modes": "guidance mode (default) and full audit mode (six phases: reconnaissance, coverage-led hunting, candidate validation, structured output, independent record verification, reporting)",
+      "profiles": "quick / standard / deep (named in SKILL.md)",
+      "budget": "optional run-metadata budget = maximum number of agent invocations across all phases; strict budget gate reserves reconnaissance, critic and verifier calls",
+      "execution_policy": "sandboxed-source-and-local-only (no external network)",
+      "outputs": "findings.json (report-schema.json), coverage-ledger.json, REPORT.md, FINDINGS-DETAIL.md, NEEDS-VALIDATION.md",
+      "install": "npx skills add https://github.com/cloudflare/security-audit-skill --skill security-audit"
+    },
+    "comparability_caveats": [
+      "Its budget unit is agent invocations; SDI-Drift's is tokens. A shared cap must be expressed in tokens measured at the provider for both.",
+      "It runs inside whatever host agent and model the operator chooses; the host agent, model and version must be identical for both tools.",
+      "SDI-Drift extras (verified repair, drift) have no counterpart there and are excluded from audit comparisons."
+    ]
+  },
+  "sdi_drift": {
+    "commit": "PIN AT RUN TIME (stage4 tip)",
+    "profile": "standard"
+  },
+  "unpinned_operator_decisions": [
+    "agent CLI and version (if a CLI agent is used instead of the proxy path)",
+    "scanner versions",
+    "container image digests"
+  ],
+  "option_a": {
+    "provider": "Anthropic",
+    "model_id": "claude-sonnet-5-5",
+    "model_name": "Claude Sonnet 5.5",
+    "model_id_source": "https://platform.claude.com/docs/en/about-claude/models/overview (fetched 2026-12-03; 'Every Claude model ID is a pinned snapshot')",
+    "pricing_source": "https://platform.claude.com/docs/en/about-claude/pricing (fetched 2026-12-03)",
+    "list_prices_usd_per_mtok": {
+      "input": 2.0,
+      "output": 10.0,
+      "cache_write_5m": 2.5,
+      "cache_write_1h": 4.0,
+      "cache_read": 0.1,
+      "us_only_inference_multiplier": 1.1
+    },
+    "policy_prices_used": {
+      "input_per_mtok": 4.0,
+      "output_per_mtok": 10.0,
+      "cost_multiplier": 1.1,
+      "why": "input priced at the highest input-side rate (1h cache write) and all spend x1.1 (US-only), so the policy over-estimates rather than under-estimates"
+    },
+    "fixture": {
+      "path": "bench/fixtures/ledgerlite",
+      "tree_sha256": "577e7f93fa8041de9263d13f60ea66ce8bfad5f896fd4d385b46c0a411514fbb",
+      "ground_truth": "bench/ground_truth/ledgerlite.json (outside the fixture, never given to an agent)"
+    },
+    "limits": {
+      "max_total_tokens": 400000,
+      "max_total_usd": 10.0,
+      "max_invocations_api_calls": 150,
+      "profile": "standard",
+      "runs": 1
+    },
+    "status": "NOT AUTHORIZED. Nothing has been run. The operator must re-check model id and prices immediately before any run."
+  }
+}

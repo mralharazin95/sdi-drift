@@ -67,8 +67,9 @@ class Fx(unittest.TestCase):
                "stdout_hash": arts[0]["sha256"], "stderr_hash": arts[1]["sha256"], "artifacts": arts, "resource_limits": {},
                "network_isolated": True, "filesystem_isolated": True, "execution_status": "completed",
                "verification_component": "sdi-drift-evidence/1", "runner_kind": "docker"}
+        key = over.pop("key", None)
         rec.update(over)
-        E._write(rec, store, None)
+        E._write(rec, store, key)
         return rec
 
     def approve(self, key, test="repro.py", reviewer="reviewer-2", disc="hunter-1", subject_fp=None):

@@ -213,6 +213,16 @@ def _main(argv: Optional[List[str]] = None) -> int:
     lv.add_argument("ledger")
     lv.add_argument("--repo", help="check reviewed paths exist inside this repo")
     lv.add_argument("--architecture", help="architecture.json: also report source paths no unit examined")
+    rv = sub.add_parser("revalidate", help="re-open covered ledger units whose reviewed files, dependencies, callers, config or architecture facts changed since the review (conservative); writes the updated ledger, never edits the original")
+    rv.add_argument("ledger"); rv.add_argument("--repo", default="."); rv.add_argument("--architecture", help="architecture.json from `recon` on the CURRENT code"); rv.add_argument("--out", default="revalidated-ledger.json")
+    se = sub.add_parser("sarif-export", help="export a findings.json as SARIF 2.1.0 (failed or missing tools are recorded as unsuccessful invocations, never as zero findings)")
+    se.add_argument("findings")
+    se.add_argument("--out", default="sdi-drift.sarif")
+    se.add_argument("--evidence-dir"); se.add_argument("--run-id"); se.add_argument("--repo", default="."); se.add_argument("--key-file"); se.add_argument("--strict", action="store_true")
+    st = sub.add_parser("standards", help="print the versioned standards registry (official URL, version, retrieval date, what the code maps)")
+    ac = sub.add_parser("assess-check", help="validate a requirement assessment (sdi-assessment/1); no compliance percentages, scanner or CWE tags never count as passed")
+    ac.add_argument("assessment")
+    ac.add_argument("--evidence-dir"); ac.add_argument("--run-id"); ac.add_argument("--repo", default="."); ac.add_argument("--key-file"); ac.add_argument("--strict", action="store_true")
     ap_ = sub.add_parser("audit-plan", help="plan an audit run: select playbooks from the architecture, apply the profile and budget gate. Plans only; launches no agents")
     ap_.add_argument("--repo", default=".")
     ap_.add_argument("--profile", default="standard", choices=["quick", "standard", "deep"])
@@ -223,6 +233,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
     ar.add_argument("--out", default="sdi-drift-out")
     ar.add_argument("--profile", default="standard", choices=["quick", "standard", "deep"])
     ar.add_argument("--max-invocations", type=int, help="hard cap on agent invocations; reserves for validation are held back from hunters")
+    ar.add_argument("--concurrency", type=int, default=1, help="run the hunters of a wave in parallel, at most 4 (default 1 = sequential)")
     ar.add_argument("--agent-cmd", required=True, help="agent command, split like a shell would but run WITHOUT a shell; reads the prompt on stdin (or use {prompt_file}); prints the reply")
     ar.add_argument("--validator-agent-cmd", help="different agent command for validators and critic (recommended: a different model or provider)")
     ar.add_argument("--agent-env", action="append", default=[], help="name of an environment variable to pass to the agent (for example its API key); repeatable; nothing else is inherited")
@@ -322,7 +333,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
             mk = lambda cmd, model, name: O.CommandAdapter(shlex.split(cmd), a.agent_env, model=model, name=name)
         hunter = mk(a.agent_cmd, a.agent_model, "agent-cmd")
         validator = mk(a.validator_agent_cmd, a.validator_model, "validator-cmd") if a.validator_agent_cmd else None
-        res = O.run_audit(a.repo, a.out, hunter, validator, profile=a.profile, max_invocations=a.max_invocations, timeout=a.timeout, key=_E.load_key(a.key_file))
+        res = O.run_audit(a.repo, a.out, hunter, validator, profile=a.profile, max_invocations=a.max_invocations, timeout=a.timeout, key=_E.load_key(a.key_file), concurrency=a.concurrency)
         print(f"audit run {res.run_status}: {res.agents_launched} agent invocation(s), {len(res.candidates)} candidate(s), {len(res.dropped)} dropped by checks; report: {a.out}/REPORT.md")
         for r in res.incomplete_reasons:
             print("  incomplete: " + r)
@@ -336,6 +347,29 @@ def _main(argv: Optional[List[str]] = None) -> int:
         with open(os.path.join(a.out, "architecture.md"), "w", encoding="utf-8") as fh:
             fh.write(AU.architecture_markdown(arch))
         print(f"wrote {a.out}/architecture.json and architecture.md ({arch['file_count']} files, {len(arch['signals'])} signals; heuristic)")
+        return 0
+    if a.mode == "revalidate":
+        from . import coverage as CV
+        try:
+            with open(a.ledger, encoding="utf-8") as fh:
+                led = json.load(fh)
+            arch_doc = None
+            if a.architecture:
+                with open(a.architecture, encoding="utf-8") as fh:
+                    arch_doc = json.load(fh)
+        except (OSError, ValueError) as e:
+            print(f"sdi-drift: error: cannot read input: {e}", file=sys.stderr)
+            return 2
+        if not isinstance(led, dict) or not isinstance(led.get("units"), list):
+            print("sdi-drift: error: not a coverage ledger", file=sys.stderr)
+            return 2
+        res = CV.revalidate(led, os.path.abspath(a.repo), arch_doc)
+        if os.path.abspath(a.out) == os.path.abspath(a.ledger):
+            print("sdi-drift: error: --out must differ from the input ledger", file=sys.stderr)
+            return 2
+        with open(a.out, "w", encoding="utf-8") as fh:
+            json.dump(res["ledger"], fh, indent=2)
+        print(f"revalidated: {len(res['reopened'])} unit(s) reopened as planned" + (": " + ", ".join(res["reopened"][:20]) if res["reopened"] else "") + f"; wrote {a.out}")
         return 0
     if a.mode == "coverage":
         from . import audit as AU
@@ -363,6 +397,40 @@ def _main(argv: Optional[List[str]] = None) -> int:
                     return 3
             print(f"critic: {cr['unexamined_count']} source path(s) not examined, {len(cr['duplicate_units'])} duplicate unit group(s), {len(cr['thin_covered_claims'])} thin covered claim(s)")
         print(summ["note"])
+        return 0
+    if a.mode == "sarif-export":
+        from .sarif_export import to_sarif
+        with open(a.findings, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        errs = validate(doc)
+        if errs:
+            print("invalid findings document:\n  " + "\n  ".join(errs[:20]), file=sys.stderr)
+            return 2
+        from .findings import enforce_evidence
+        from . import evidence as _E
+        doc, rep = enforce_evidence(doc, a.evidence_dir, a.repo, a.run_id, a.strict, _E.load_key(a.key_file))  # R-05: no unverified `confirmed` in SARIF
+        for d in rep["downgraded"]:
+            print(f"sdi-drift: note: finding {d['id']} exported as needs_validation: " + "; ".join(d["reasons"])[:160], file=sys.stderr)
+        with open(a.out, "w", encoding="utf-8") as fh:
+            json.dump(to_sarif(doc), fh, indent=2)
+        print(f"wrote {a.out} (SARIF 2.1.0)")
+        return 0
+    if a.mode == "standards":
+        from . import standards as SD
+        for x in SD.registry()["standards"]:
+            print(f"{x['name']} {x['version']}\n  {x['official_url']}\n  in code: {x['used_in_code']}")
+        print("retrieved " + SD.registry()["retrieved"])
+        return 0
+    if a.mode == "assess-check":
+        from . import assessment as AS
+        with open(a.assessment, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        from . import evidence as _E
+        errs = AS.validate_assessment(doc, a.evidence_dir, a.repo, a.run_id, _E.load_key(a.key_file), a.strict)
+        if errs:
+            print("invalid assessment:\n  " + "\n  ".join(errs[:30]), file=sys.stderr)
+            return 2
+        print(json.dumps(AS.summarize(doc)))
         return 0
     if a.mode == "audit-plan":
         from . import audit as AU

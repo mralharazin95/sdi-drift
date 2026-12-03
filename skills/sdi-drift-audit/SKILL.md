@@ -67,6 +67,38 @@ For every candidate, record immediately in `candidates.json` (contract below): f
 CWE, severity, a title, the code excerpt, and your reasoning. A candidate without a concrete
 code location and a plausible attack story is not a candidate - keep reading or drop it.
 
+Rules for judging sanitization and mitigations (they decide whether a flow is a candidate):
+
+- A control must fit THIS sink. A guard or escaping routine that covers one sink class (for
+  example HTML escaping) says nothing about another (SQL, shell, path). Record a control that
+  does not cover the sink as `controls_not_applicable`, not as a mitigation.
+- Verify sanitizer identity before you trust it. A local function that shadows a known-safe
+  name, or an import you did not read, is not the sanitizer you think it is. When you cannot
+  confirm which function actually runs, record the sanitizer as unverified and keep the
+  candidate.
+- Numeric conversion (int(), float(), Number(...)) mitigates injection only. The attacker
+  still chooses the value: an attacker-controlled id, size, price or amount needs an
+  authorization, ownership, quota or range check. Judge that separately and say which you
+  checked.
+- Read SANITIZED and VALIDATED flows from the tool output too: your job is to check the
+  control, not to assume it works.
+
+Report what you could not read. List every file you truncated, skipped or could not decode
+(oversized, binary, minified, unsupported language) in `audit-notes.md`, the same way
+`sdi-drift recon` lists them in `source_analysis`. Unread code is unexamined scope, and the
+report must show it.
+
+If sdi-drift is installed, use the leads in `sdi-drift-out/architecture.json`:
+`taint_analysis` and `business_logic` for Python, `lexical_analysis` for JavaScript and
+TypeScript. The JS/TS analysis has two layers: `flows` (lexical hints only: same-line
+co-occurrence of request input and a dangerous call, no parsing) and `flows_syntax`
+(syntax-heuristic: per-function, name-based source-to-sink propagation with sanitizer
+recognition; no parser, no cross-function or cross-file flow). `entries_syntax` lists
+routes with per-route and file-level middleware NAME hints; a middleware name is not
+proof it enforces auth. The coverage ledger carries these as planned units (DFU-, BLU-,
+LXU- prefixed). Leads are candidates to verify, never findings and never coverage. Other
+languages are unsupported: review them by hand and say so.
+
 ## Phase 3 - Adversarial validation (fresh verifier)
 
 Switch perspective. You are now a different reviewer whose job is to KILL each candidate.
@@ -121,6 +153,13 @@ sdi-drift merge sdi-drift-out/findings.json audit-findings.json --out merged-out
       "evidence": {
         "code_excerpt": "def export(order_id): ...",
         "reasoning": "order_id comes from the URL; no comparison with session user",
+        "affected_component": "export()", "root_cause": "no owner compare",
+        "lower_trust_principal": "any logged-in user", "security_boundary": "tenant isolation",
+        "affected_resource": "orders", "source_trace": "route -> export -> db.get",
+        "preconditions": "login", "existing_mitigations": "none found",
+        "demonstrated_impact": "read other tenants' orders",
+        "reproduction_evidence": "none yet: not executed; steps: GET /orders/<other-id>/export with a second account",
+        "validation_limitations": "code reading only, no container available",
         "evidence_id": "ev-... (written by the trusted runner, not by you)"
       },
       "verifier": {"verdict": "confirmed", "notes": "reproduced in python:3.12-slim container", "reject_reason": ""}

@@ -1,0 +1,49 @@
+# R-17 production-shaped deployment SPEC. UNEXECUTED and UNVERIFIED: Docker is not available in the build sandbox, so this file has never been run.
+# A reviewer must stand it up and run docs/remediation/R17_ACCEPTANCE.md checks (the bubblewrap reference tests are NOT evidence for this file).
+# Never mounted into any service below: the Docker socket, the host home, host credentials, the controller's signing key, the evidence store.
+name: sdi-r17
+networks:
+  agent_net: {internal: true}          # no route out; only the egress proxy joins it and the outside network
+  outside: {}
+services:
+  egress-proxy:                        # the ONLY service with an outside route. Reverse proxy to the provider allow-list, injects the credential.
+    image: python:3.12-slim@sha256:REPLACE-WITH-PINNED-DIGEST
+    command: ["python", "/r17/egress_proxy_tcp.py", "/etc/r17/policy.json"]   # TODO: TCP front for egress_proxy.py (the repo ships the Unix-socket form only)
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    user: "10001:10001"
+    networks: [agent_net, outside]
+    volumes: ["./:/r17:ro", "./policy.json:/etc/r17/policy.json:ro"]
+    secrets: [provider_key]            # from the operator's secret manager (see README), mounted as a file, never an env var
+    mem_limit: 256m
+    pids_limit: 64
+  agent:                               # one container per invocation, created by the controller, removed after
+    image: python:3.12-slim@sha256:REPLACE-WITH-PINNED-DIGEST
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true", "seccomp=default"]
+    user: "10001:10001"
+    networks: [agent_net]              # internal only
+    environment: {HTTP_BASE: "http://egress-proxy:8080/provider"}
+    tmpfs: ["/work:size=256m,mode=1777,noexec", "/tmp:size=64m,noexec"]
+    volumes: ["${SOURCE_COPY}:/src:ro"]  # an ephemeral COPY of the source, read-only by the kernel
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: 1.0
+    pids_limit: 128
+    ulimits: {nofile: 256, fsize: 16777216}
+    stop_grace_period: 5s
+  target:                              # reproduction/target execution: no network at all, no provider credentials, read-only source
+    image: python:3.12-slim@sha256:REPLACE-WITH-PINNED-DIGEST
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    user: "10001:10001"
+    tmpfs: ["/scratch:size=64m,noexec"]
+    volumes: ["${SOURCE_COPY}:/work:ro"]
+    mem_limit: 512m
+    pids_limit: 128
+secrets:
+  provider_key: {file: /run/r17-secrets/provider_key}   # provisioned by the secret manager; absent here

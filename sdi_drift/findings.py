@@ -20,7 +20,7 @@ from dataclasses import dataclass, field, asdict
 from typing import Dict, List, Optional
 
 SCHEMA = "sdi-findings/1"
-CATEGORIES = ("sast", "secrets", "dependencies", "manual")
+CATEGORIES = ("sast", "secrets", "dependencies", "manual", "iac")
 # Categories an automated scan is expected to cover; "manual" is covered by review (the ASVS report
 # shows it as needing human review), so its absence is not a scanner gap.
 SCAN_CATEGORIES = ("sast", "secrets", "dependencies")
@@ -77,6 +77,7 @@ class NFinding:
     verdict: str = "needs_validation"
     corroborated_by: List[str] = field(default_factory=list)
     owasp_top10_2021: List[str] = field(default_factory=list)
+    owasp_top10_2025: List[str] = field(default_factory=list)
     cwe_top25_2025: bool = False
     evidence: Dict[str, object] = field(default_factory=dict)
     triage_reason: str = ""
@@ -94,7 +95,12 @@ def tree_hash(src: str, max_files: int = 20000) -> str:
     skip = {".git", "node_modules", "__pycache__", ".venv", "venv", ".tox", ".mypy_cache", "sdi-drift-out"}
     h = hashlib.sha256()
     n = 0
-    for root, dirs, files in os.walk(src):
+    bad = False
+
+    def _err(_e):
+        nonlocal bad
+        bad = True
+    for root, dirs, files in os.walk(src, onerror=_err):
         dirs[:] = sorted(d for d in dirs if d not in skip)
         for f in sorted(files):
             p = os.path.join(root, f)
@@ -109,7 +115,13 @@ def tree_hash(src: str, max_files: int = 20000) -> str:
                     h.update(hashlib.sha256(fh.read()).digest())
             except OSError:
                 h.update(b"unreadable")
-    return h.hexdigest()[:16]
+                bad = True
+    return h.hexdigest()[:16] + ("+unreadable" if bad else "")
+
+
+def tree_complete(th) -> bool:
+    """False for truncated or unreadable-file attestations (NEW-10): such a hash cannot bind a verification to a source revision."""
+    return isinstance(th, str) and len(th) == 16 and all(c in "0123456789abcdef" for c in th)
 
 
 def _near(a: NFinding, b: NFinding, window: int = 2) -> bool:
@@ -336,6 +348,8 @@ def _revision_problem(d: dict, repo: Optional[str], require_revision: bool) -> s
         now = tree_hash(os.path.realpath(repo))
     except OSError:
         return "the current source revision could not be computed"
+    if not (tree_complete(now) and tree_complete(ver["tree_hash"])):
+        return "the source-tree attestation is incomplete (truncated or unreadable files)"
     if now != ver["tree_hash"]:
         return "the source tree changed after verification (bound " + ver["tree_hash"][:12] + ", now " + now[:12] + ")"
     return ""
@@ -364,9 +378,11 @@ def trusted_view(doc, max_age=None, repo=None, require_revision=False) -> dict:
     return _downgrade(out, "claimed confirmed in an unverified, stale or altered document; not re-verified at this boundary")
 
 
-def fresh_view(doc, repo: str) -> dict:
-    """The view a security-sensitive consumer should act on: intact, recent and verified against the current source tree."""
-    return trusted_view(doc, max_age=SENSITIVE_MAX_AGE, repo=repo, require_revision=True)
+def fresh_view(doc, repo: str, max_age=None) -> dict:
+    """The view a security-sensitive consumer should act on: intact, recent and verified against the current source tree.
+    `max_age` may only tighten the SENSITIVE_MAX_AGE upper bound, never loosen it."""
+    bound = SENSITIVE_MAX_AGE if max_age is None else max(0, min(float(max_age), SENSITIVE_MAX_AGE))
+    return trusted_view(doc, max_age=bound, repo=repo, require_revision=True)
 
 
 def enforce_evidence(doc: dict, store=None, repo: str = ".", run_id=None, strict: bool = False, key=None, require_review: bool = False, register: bool = False):

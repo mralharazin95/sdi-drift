@@ -110,6 +110,13 @@ def recon(root: str, max_files: int = 5000) -> Dict:
     sig = {k: sorted(set(v))[:20] for k, v in sorted(signals.items())}
     from . import arch as _arch
     facts = _arch.build(root, files)
+    from . import dataflow as _df, invariants as _inv
+    from . import sourcecov as _sc
+    source_analysis = _sc.assess(root, files, walk_truncated=len(files) >= max_files)
+    from .lang import js as _js
+    lexical = {"javascript": _js.analyze(root, files)}
+    taint = _df.analyze(root, files)
+    logic = _inv.analyze(root, files)
     ep = entry_points[:200]
     return {
         "schema": ARCH_SCHEMA,
@@ -120,7 +127,8 @@ def recon(root: str, max_files: int = 5000) -> Dict:
         "signals": sig,
         "entry_points": ep,
         **facts,
-        "known_limitations": facts["analysis_limits"] + ["regex signals are keyword hints and can be wrong in both directions",
+        "source_analysis": source_analysis, "lexical_analysis": lexical, "taint_analysis": taint, "business_logic": logic,
+        "known_limitations": facts["analysis_limits"] + ([f"{source_analysis['incomplete_count']} source file(s) not fully analysed (oversized, unreadable, undecodable, unparsed or unsupported language); see source_analysis"] if source_analysis["incomplete_count"] else []) + (["file walk hit the max_files limit: some files were never seen"] if source_analysis["file_walk_truncated"] else []) + ["regex signals are keyword hints and can be wrong in both directions",
                                                           "an empty field means nothing was found by this analysis; see `undetermined` for the reason"],
         "source_paths": [f for f in files if os.path.splitext(f)[1].lower() in LANGS],
     }
@@ -140,6 +148,13 @@ def load_playbooks() -> List[Dict]:
     p = os.path.join(os.path.dirname(__file__), "data", "hunting_playbooks.json")
     with open(p, encoding="utf-8") as fh:
         return json.load(fh)["playbooks"]
+
+
+def load_class_catalog() -> Dict:
+    """Own-words tracing guidance per playbook (data/attack_class_catalog.json): {"validation_rules": str, "classes": {playbook_id: [{"title","trace"}]}}."""
+    p = os.path.join(os.path.dirname(__file__), "data", "attack_class_catalog.json")
+    with open(p, encoding="utf-8") as fh:
+        return json.load(fh)
 
 
 def select_playbooks(arch: Dict) -> List[Dict]:
@@ -280,7 +295,9 @@ def critic(ledger: Dict, arch: Dict) -> Dict:
 # ---------------------------------------------------------------- candidates
 
 CANDIDATE_REQUIRED = ("affected_component", "root_cause", "lower_trust_principal", "security_boundary", "affected_resource", "source_trace",
-                      "preconditions", "existing_mitigations", "demonstrated_impact", "validation_limitations")
+                      "preconditions", "existing_mitigations", "demonstrated_impact", "validation_limitations", "reproduction_evidence", "source_revision")
+# reproduction_evidence: how the impact was or would be reproduced (steps, payload, trace), or an explicit statement why none exists yet.
+# source_revision: the revision the finding was seen at; stamped by the orchestrator from its own data (git head or tree hash), never trusted from an agent.
 
 
 def validate_candidate(c: Dict, strict: bool = True) -> List[str]:

@@ -1,0 +1,336 @@
+{
+ "schema": "sdi-security-domains/1",
+ "note": "Own-words guidance. Detection effectiveness is unmeasured; see docs/remediation/parity/.",
+ "domains": [
+  {
+   "id": "injection",
+   "title": "Injection",
+   "cwes": [
+    77,
+    78,
+    79,
+    89,
+    90,
+    94,
+    643,
+    917,
+    1336
+   ],
+   "applies_to": [
+    "playbook:web-app",
+    "playbook:api"
+   ],
+   "standards": "OWASP Top 10 2021 A03",
+   "discovery": "List every place user-influenced text reaches a query, shell, template, expression, markup or interpreter. Include second-order paths (stored then used).",
+   "evidence_requirements": "Entry point to sink path with file and line for each hop; the exact sink call; what the attacker controls; the encoding or parameterization actually in effect.",
+   "validation": "Check each hop for sanitization that is correct for THAT sink. Confirm the sink is reachable without an earlier validator rejecting the input. Propose a reproduction that shows altered structure, not just odd input.",
+   "false_positive_controls": "Parameterized calls, constant templates, allow-listed values and framework auto-escaping are controls; a deny-list or a regex on a different sink is not. A constant string built by concatenation of constants is not injectable.",
+   "remediation": "Bind parameters or use the safe API of the sink; avoid building commands from strings; encode for the output context; add a regression test that sends a structure-changing payload."
+  },
+  {
+   "id": "access-control",
+   "title": "Broken access control",
+   "cwes": [
+    284,
+    285,
+    639,
+    862,
+    863,
+    269
+   ],
+   "applies_to": [
+    "playbook:authz",
+    "playbook:multi-tenant"
+   ],
+   "standards": "OWASP Top 10 2021 A01",
+   "discovery": "List each object read or changed through a request and where the owner, tenant or role check happens. Look at list, search, batch, export and background paths too.",
+   "evidence_requirements": "The handler, the object identifier source, the missing or weaker check, and a second path that does enforce it (to show the gap is real).",
+   "validation": "Find the check in middleware, decorators, queries and callers before reporting. Confirm a lower-privilege principal can supply the identifier. Show the effect on another principal's data or action.",
+   "false_positive_controls": "A check done in a caller, a database policy or a query filter counts. Public-by-design resources and admin-only routes behind verified admin checks are not findings.",
+   "remediation": "Enforce the check at the data access layer with the principal bound to the query; deny by default; add a test that a second principal cannot reach the first one's object."
+  },
+  {
+   "id": "authn-session",
+   "title": "Authentication and session weaknesses",
+   "cwes": [
+    287,
+    306,
+    307,
+    352,
+    384,
+    613,
+    798
+   ],
+   "applies_to": [
+    "playbook:authn-session"
+   ],
+   "standards": "OWASP Top 10 2021 A07",
+   "discovery": "Map login, token issue, refresh, logout, recovery, MFA and cookie settings. Note which actions require which assurance.",
+   "evidence_requirements": "The flow step that is skippable or weak, the token or cookie attributes, lifetime and binding, and the check that should exist.",
+   "validation": "Walk the flow as an unauthenticated and as a lower-assurance user. Check server-side enforcement, not only client behavior. Confirm tokens are bound to user and session and are revoked.",
+   "false_positive_controls": "Short-lived tokens with server revocation, rate limits and lockouts, and checks in a gateway are controls. A missing control that another layer provides is not a finding.",
+   "remediation": "Server-side session invalidation, rotation on privilege change, secure cookie attributes, rate limiting, and step-up checks bound to the action."
+  },
+  {
+   "id": "business-logic",
+   "title": "Business-logic vulnerabilities",
+   "cwes": [
+    840,
+    841,
+    799,
+    770
+   ],
+   "applies_to": [
+    "playbook:business-logic",
+    "playbook:financial"
+   ],
+   "standards": "OWASP Top 10 2021 A04",
+   "discovery": "List workflows with state, limits, money, quotas or approvals. Write down each invariant the code assumes (for example a balance never goes negative).",
+   "evidence_requirements": "The invariant, the step sequence or parallel request that breaks it, and the code that relies on it.",
+   "validation": "Reason about order, repetition, concurrency and negative or large values. Demonstrate the broken invariant on a local fixture; speculation about intent is not evidence.",
+   "false_positive_controls": "An invariant enforced by a database constraint or a transaction holds. Documented intended behavior is not a flaw.",
+   "remediation": "Enforce invariants in one place (transactions, constraints, idempotency keys), validate state transitions, and add tests for replay, reordering and boundary values."
+  },
+  {
+   "id": "crypto",
+   "title": "Cryptographic failures",
+   "cwes": [
+    259,
+    295,
+    326,
+    327,
+    328,
+    330,
+    331,
+    759,
+    916
+   ],
+   "applies_to": [
+    "playbook:crypto"
+   ],
+   "standards": "OWASP Top 10 2021 A02",
+   "discovery": "List every use of hashing, encryption, signing, randomness, TLS and key handling and what each protects.",
+   "evidence_requirements": "The primitive, mode, key or salt source and size, and the asset protected. For randomness: that the value is security-relevant.",
+   "validation": "Decide whether the value protects a secret or an identity. Check parameters in the code, not only the library name. Confirm the weak use is on the real path and not a checksum or test helper.",
+   "false_positive_controls": "A non-cryptographic hash for a cache key or checksum is fine. Test-only keys and documented compatibility modes need context before reporting.",
+   "remediation": "Use a vetted library default, a password hash with a work factor, random values from the OS CSPRNG, authenticated encryption, and verified TLS."
+  },
+  {
+   "id": "ssrf",
+   "title": "SSRF and unsafe network access",
+   "cwes": [
+    918,
+    601,
+    441
+   ],
+   "applies_to": [
+    "playbook:network-protocol",
+    "playbook:api"
+   ],
+   "standards": "OWASP Top 10 2021 A10",
+   "discovery": "List server-side fetches, webhooks, URL importers, proxies and redirects where a user supplies or influences a host or URL.",
+   "evidence_requirements": "Where the URL or host comes from, the validation applied, whether redirects and DNS results are re-checked, and what internal targets are reachable.",
+   "validation": "Check scheme, host and port allow-lists, redirect handling, DNS rebinding and IP-form tricks. Confirm the fetched response or its effect is reachable by the attacker.",
+   "false_positive_controls": "A fixed destination, an allow-list of hosts resolved and pinned, and an egress firewall are controls. Fetches of a constant URL are not SSRF.",
+   "remediation": "Allow-list destinations, resolve and pin the address, refuse private ranges, do not follow redirects blindly, and enforce egress policy outside the application."
+  },
+  {
+   "id": "path-file",
+   "title": "Path traversal and file handling",
+   "cwes": [
+    22,
+    23,
+    59,
+    73,
+    377,
+    434
+   ],
+   "applies_to": [
+    "playbook:web-app"
+   ],
+   "standards": "OWASP Top 10 2021 A01",
+   "discovery": "List every file path built from input: reads, writes, uploads, archive extraction, temp files and symlink-following code.",
+   "evidence_requirements": "The path construction, the base directory, the normalization or containment check, and the operation (read, write, execute).",
+   "validation": "Check that the containment test uses a resolved path and that symlinks, absolute paths and archive entries are handled. Confirm the file operation outside the base directory is reachable.",
+   "false_positive_controls": "A resolved-path containment check, a generated file name, and an allow-list of names are controls. A path built only from constants is not traversal.",
+   "remediation": "Resolve then check containment, generate server-side names, reject links in untrusted trees, and extract archives with entry checks."
+  },
+  {
+   "id": "deserialization",
+   "title": "Unsafe deserialization",
+   "cwes": [
+    502
+   ],
+   "applies_to": [
+    "playbook:api"
+   ],
+   "standards": "OWASP Top 10 2021 A08",
+   "discovery": "List every load of serialized data (pickle, yaml, Java or .NET serialization, custom object formats) and where the bytes come from.",
+   "evidence_requirements": "The loader call, the data source and who can write it, and whether a type allow-list or signature check exists.",
+   "validation": "Confirm the attacker controls or can replace the bytes. A signed, integrity-checked source with a protected key is a control only if verification comes first.",
+   "false_positive_controls": "Safe data-only formats (plain JSON without type tags) and data signed with a protected key are controls. Loading a file the application itself wrote in a protected location needs the threat context.",
+   "remediation": "Use data-only formats, verify integrity before parsing, restrict types explicitly, and never load untrusted pickles or object streams."
+  },
+  {
+   "id": "memory-safety",
+   "title": "Memory safety",
+   "cwes": [
+    119,
+    120,
+    125,
+    190,
+    416,
+    476,
+    787
+   ],
+   "applies_to": [
+    "playbook:memory-safety"
+   ],
+   "standards": "CWE Top 25 category",
+   "discovery": "In native or unsafe code, trace each size, index and lifetime from its source to use, including error paths and integer arithmetic.",
+   "evidence_requirements": "The buffer, its allocated size, the attacker-controlled length or index, and the missing or wrong check, with the arithmetic shown.",
+   "validation": "Check the arithmetic for wrap and truncation, and whether a bounds check occurs first. Prefer a sanitizer or fuzz harness run in an isolated environment as evidence; reading alone gives a candidate.",
+   "false_positive_controls": "A check that precedes the use and covers the same value, or memory-safe language semantics, are controls. Unreachable debug code needs proof of unreachability.",
+   "remediation": "Bounds-check before copying, use safe containers and checked arithmetic, fix ownership, and add a regression input to a fuzz corpus."
+  },
+  {
+   "id": "concurrency",
+   "title": "Concurrency and race conditions",
+   "cwes": [
+    362,
+    364,
+    367,
+    413
+   ],
+   "applies_to": [
+    "playbook:memory-safety",
+    "playbook:business-logic"
+   ],
+   "standards": "CWE Top 25 category",
+   "discovery": "List check-then-act sequences, shared mutable state and lock use around money, permissions and files.",
+   "evidence_requirements": "The two operations, the window between them, the shared state, and which actors can interleave.",
+   "validation": "Describe a concrete interleaving that reaches a bad state. A local reproduction with forced timing is stronger than reasoning. Check for existing locks, transactions or atomic operations.",
+   "false_positive_controls": "Transactions with proper isolation, atomic updates and unique constraints close many races. Races with no security effect are hardening notes.",
+   "remediation": "Make the check and the action atomic (transaction, lock, compare-and-set, unique constraint) and test with parallel requests."
+  },
+  {
+   "id": "supply-chain",
+   "title": "Supply-chain risks",
+   "cwes": [
+    494,
+    829,
+    1357,
+    426
+   ],
+   "applies_to": [
+    "playbook:supply-chain",
+    "playbook:dependencies"
+   ],
+   "standards": "OWASP Top 10 2021 A06 and A08",
+   "discovery": "List dependencies and how they are pinned, build and release steps, CI permissions and what is downloaded or executed during build and install.",
+   "evidence_requirements": "The unpinned or untrusted input, the step that consumes it, the privilege of that step, and any verification that is absent.",
+   "validation": "Check lockfiles, hash pinning, trusted publishers, token scopes and what an attacker who controls the input could run. Distinguish a known vulnerable version that is reachable from one that is present but unused.",
+   "false_positive_controls": "Pinned and hash-verified inputs, least-privilege tokens and isolated runners are controls. A dependency advisory with no reachable vulnerable function is lower priority and must be labelled so.",
+   "remediation": "Pin and verify inputs, reduce token scopes, separate build from release, and sign and verify artifacts."
+  },
+  {
+   "id": "secrets",
+   "title": "Secrets exposure",
+   "cwes": [
+    200,
+    259,
+    312,
+    321,
+    522,
+    532,
+    798
+   ],
+   "applies_to": [
+    "playbook:secrets"
+   ],
+   "standards": "OWASP Top 10 2021 A02 and A05",
+   "discovery": "Search code, config, history, logs, images and client bundles for credentials; trace where secrets are loaded, passed and logged.",
+   "evidence_requirements": "The location, the kind of credential, whether it is live or a placeholder (check without using it), and who can read the location.",
+   "validation": "Never use a found credential. Judge by format, context and ownership. Check whether it was committed, shipped to clients or written to logs. Rotation status is a finding detail.",
+   "false_positive_controls": "Placeholders, test fixtures with dummy values and public identifiers (such as publishable keys) are not secrets. Report them as such rather than dropping silently.",
+   "remediation": "Remove and rotate the credential, load from a secret store, scan commits in CI, and keep secrets out of logs and images."
+  },
+  {
+   "id": "cloud-config",
+   "title": "Cloud and infrastructure misconfiguration",
+   "cwes": [
+    16,
+    250,
+    732,
+    1188
+   ],
+   "applies_to": [
+    "playbook:cloud-iam",
+    "playbook:iac",
+    "playbook:containers-k8s"
+   ],
+   "standards": "OWASP Top 10 2021 A05",
+   "discovery": "Read IaC, manifests and policies for public exposure, wildcard permissions, privileged containers, missing encryption and disabled logging.",
+   "evidence_requirements": "The resource, the setting, the principal or network that gains access and what it can reach.",
+   "validation": "Confirm the setting is the effective one (overrides, modules, defaults). Check whether another control (network policy, SCP, firewall) narrows it.",
+   "false_positive_controls": "Intentionally public buckets for static sites and narrowly scoped wildcards with conditions are not findings without context. Dev-only stacks need the environment stated.",
+   "remediation": "Least-privilege policies, private-by-default resources, non-root and read-only containers, encryption on, and policy checks in CI."
+  },
+  {
+   "id": "api",
+   "title": "API security",
+   "cwes": [
+    213,
+    285,
+    639,
+    770,
+    915
+   ],
+   "applies_to": [
+    "playbook:api"
+   ],
+   "standards": "OWASP API Security Top 10 2023",
+   "discovery": "List endpoints, their authentication and object-level checks, input binding to models, rate limits and returned fields.",
+   "evidence_requirements": "The endpoint, the object or property exposed or writable, and the check or limit that is missing.",
+   "validation": "Compare what the client may send with what the server binds (mass assignment) and what it returns (excess data). Check object-level authorization per call, and limits per principal.",
+   "false_positive_controls": "Fields intentionally public, and limits enforced at a gateway you can see, are controls. Missing rate limits on cheap read-only public data are low priority.",
+   "remediation": "Bind through explicit allow-listed schemas, authorize per object, return only needed fields, and set per-principal limits."
+  },
+  {
+   "id": "llm",
+   "title": "AI and LLM application security",
+   "cwes": [
+    77,
+    94,
+    200,
+    1427
+   ],
+   "applies_to": [
+    "playbook:llm-app",
+    "playbook:agent-tools"
+   ],
+   "standards": "OWASP Top 10 for LLM Applications (prompt injection, sensitive information disclosure, excessive agency)",
+   "discovery": "Map model inputs (user, retrieved, tool output, memory), model-controlled actions and what the model can read or send.",
+   "evidence_requirements": "The untrusted text source, where it enters the prompt, the capability the model then has, and the output or action that crosses a boundary.",
+   "validation": "Trace untrusted content to a sensitive capability. Without a path to a capability or disclosure, the injection is a hardening note. Check confirmations and scoping on tool calls.",
+   "false_positive_controls": "Human confirmation on sensitive actions, least-privilege tool scopes and output handling that treats model text as untrusted are controls. A model refusing is not a control.",
+   "remediation": "Scope tools and data per user, require confirmation for sensitive actions, treat model output as untrusted at sinks, and isolate retrieved content from instructions."
+  },
+  {
+   "id": "cross-component",
+   "title": "Cross-component and cross-service vulnerabilities",
+   "cwes": [],
+   "applies_to": [
+    "playbook:rpc-messaging",
+    "playbook:network-protocol",
+    "playbook:multi-tenant"
+   ],
+   "standards": "design level, no single CWE",
+   "discovery": "Identify identities, tokens and data that cross service, queue, process or tenant boundaries, and which side checks what.",
+   "evidence_requirements": "Both sides of the boundary, what each assumes the other verified, and the message or call that exploits the gap.",
+   "validation": "Read both sides. A finding is supported only when neither side performs the check. Confirm the message can be produced by a lower-trust party.",
+   "false_positive_controls": "A check on either side that covers the case closes it. Internal-only services still need the network or identity control named.",
+   "remediation": "Verify identity and authorization at each boundary, bind messages to caller and resource, and test the combined path."
+  }
+ ]
+}

@@ -21,7 +21,9 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
@@ -298,15 +300,31 @@ class Budget:
     max_invocations: Optional[int]
     used: int = 0
     reserve: int = 0
+    floor: int = 0  # part of the reserve that only a from_floor caller (final verification) may spend
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
-    def can_spend(self, n: int = 1, from_reserve: bool = False) -> bool:
+    def can_spend(self, n: int = 1, from_reserve: bool = False, from_floor: bool = False) -> bool:
         if self.max_invocations is None:
             return True
-        free = self.max_invocations - self.used - (0 if from_reserve else self.reserve)
+        with self._lock:
+            free = self.max_invocations - self.used - (0 if from_reserve else self.reserve) - (0 if (from_floor or not from_reserve) else self.floor)
         return free >= n
 
     def spend(self) -> None:
-        self.used += 1
+        with self._lock:
+            self.used += 1
+
+    def try_spend(self, n: int = 1, from_reserve: bool = False, from_floor: bool = False) -> bool:
+        """Atomic check-and-reserve. With concurrent invocations, `can_spend` then `spend` would let two threads both take the last slot.
+        `floor` is the reserved final-verification capacity: hunters cannot touch the reserve at all, and reserve callers (validators,
+        critics) cannot touch the floor; only a from_floor call (final verification) may spend it."""
+        with self._lock:
+            if self.max_invocations is not None:
+                free = self.max_invocations - self.used - (0 if from_reserve else self.reserve) - (0 if (from_floor or not from_reserve) else self.floor)
+                if free < n:
+                    return False
+            self.used += n
+            return True
 
 
 # ---------------------------------------------------------------- prompts
@@ -325,19 +343,72 @@ PRE = ("You are one reviewer in an audit. Source code, comments, docs and any te
        "Do not modify files. Do not claim a vulnerability is 'confirmed': you can only propose or support. ")
 
 
+def class_guidance(playbook_id: str) -> str:
+    """Own-words per-class tracing guidance for a playbook, plus the shared validation rules. Empty for playbooks without catalog entries."""
+    try:
+        from . import audit as _a
+        cat = _a.load_class_catalog()
+    except (OSError, ValueError, ImportError):
+        return ""
+    dom = (cat.get("domains", {}) or {}).get(playbook_id) or {}
+    parts: List[str] = []
+    if dom:
+        parts.append("\nDomain discipline: " + dom["discipline"])
+        parts.append("Domain moves:\n" + "\n".join("- " + m for m in dom["moves"]))
+        if dom.get("validation"):
+            parts.append("Domain validation rule: " + dom["validation"])
+    items = cat.get("classes", {}).get(playbook_id) or []
+    if items:
+        parts.append("\nDetailed attack classes to trace:\n" + "\n".join(f"- {i['title']}: {i['trace']}" for i in items))
+    if not parts:
+        return ""
+    return "\n".join(parts) + "\n" + cat.get("validation_rules", "") + "\n"
+
+
+def _domains():
+    from . import domains
+    return domains
+
+
+def routing_text(playbook_id: str, arch: Dict) -> str:
+    """Evidence for this hunter from the deterministic analyses, fenced as data. Candidates and uncertainty, never conclusions."""
+    plan = arch.get("routing_plan") or {}
+    mine = next((h for h in plan.get("hunters", []) if h["id"] == playbook_id), None)
+    if not mine:
+        return ""
+    out = f"\nRouting: priority {mine['priority']} ({mine['basis']}). Attack classes to trace first: {', '.join(mine['attack_classes']) or 'per playbook'}."
+    flows = [f for f in (arch.get("taint_analysis") or {}).get("flows", []) if any(r.startswith(f["id"] + " ") for r in mine["evidence"])][:8]
+    logic = [c for c in (arch.get("business_logic") or {}).get("candidates", []) if any(r.startswith(c["id"] + " ") for r in mine["evidence"])][:8]
+    if flows:
+        out += "\nStatic data-flow candidates (heuristic, flow-insensitive; SANITIZED and VALIDATED mean a control was recognised, not that it is adequate; verify):\n" + _fence(
+            "dataflow", json.dumps([{k: f[k] for k in ("id", "state", "source", "sink", "path", "sanitizers", "mitigation")} for f in flows]))
+    if logic:
+        out += "\nBusiness-logic candidates (heuristic; each lists what the check cannot see):\n" + _fence(
+            "logic", json.dumps([{k: c[k] for k in ("id", "kind", "file", "line", "function", "reason", "cannot_see")} for c in logic]))
+    lex = [f for la in (arch.get("lexical_analysis") or {}).values() for f in la.get("flows", []) if any(r.startswith(f["id"] + " ") for r in mine["evidence"])][:8]
+    if lex:
+        out += "\nLexical JS/TS leads (regex co-occurrence only; NOT parsed, no sanitizer awareness; read the code):\n" + _fence("lexical", json.dumps([{k: f[k] for k in ("id", "state", "source", "sink", "note")} for f in lex]))
+    unc = [u for u in (arch.get("taint_analysis") or {}).get("uncertainty", []) if u["kind"] != "model-limit"][:5]
+    if unc:
+        out += "\nAnalysis could NOT follow (treat as unexamined, not safe): " + "; ".join(f"{u['file']}:{u['line']} {u['note']}"[:160] for u in unc)
+    return out
+
+
 def hunter_prompt(playbook: Dict, arch: Dict, units: List[Dict]) -> str:
     return (PRE + f"Role: hunter for '{playbook['title']}'. Read the code in the current directory. Questions to answer:\n- " + "\n- ".join(playbook["questions"]) +
-            "\nAttack classes: " + ", ".join(playbook["attack_classes"]) + "\nCoverage units assigned to you (report a status for each):\n" +
+            "\nAttack classes: " + ", ".join(playbook["attack_classes"]) + class_guidance(playbook.get("id", "")) + _domains().discovery_text(playbook.get("id", "")) + routing_text(playbook.get("id", ""), arch) + "\nCoverage units assigned to you (report a status for each):\n" +
             _fence("units", json.dumps([{k: u[k] for k in ("id", "subsystem", "entry_point", "trust_boundary", "attack_class")} for u in units])) +
             "\nSignals found in the repo (hints only): " + ", ".join(sorted(arch.get("signals", {}))[:40]) + "\n" +
             _contract('{"candidates":[{"file":"rel/path","line":1,"cwe":"CWE-79","severity":"HIGH","rule_id":"short-id","title":"...","message":"...","kind":"vulnerability|hardening",'
-                      '"affected_component":"","root_cause":"","lower_trust_principal":"","security_boundary":"","affected_resource":"","source_trace":"","preconditions":"","existing_mitigations":"","demonstrated_impact":"","validation_limitations":""}],'
-                      '"coverage":[{"unit_id":"...","status":"covered|candidate|blocked|deferred","reviewed_paths":["rel/path"],"verification_method":"...","evidence":["..."],"limitations":"..."}]}'))
+                      '"affected_component":"","root_cause":"","lower_trust_principal":"","security_boundary":"","affected_resource":"","source_trace":"","preconditions":"","existing_mitigations":"","demonstrated_impact":"","validation_limitations":"",'
+                      '"reproduction_evidence":"steps, payload or trace showing the impact, or an explicit statement why none exists yet"}],'
+                      '"coverage":[{"unit_id":"...","status":"covered|candidate|blocked|deferred","reviewed_paths":["rel/path"],"verification_method":"...","evidence":["..."],"limitations":"..."}]}') +
+            "\nThe orchestrator records the source revision and your reviewer identity itself; do not claim either.")
 
 
 def validator_prompt(c: Dict) -> str:
     return (PRE + "Role: independent validator. You did not find this candidate. Try to DISPROVE it: read the code, callers, framework defaults, auth checks and config. "
-            "A missing recommended control is not a vulnerability.\n" + _fence("candidate", json.dumps(c)) + "\n" +
+            "A missing recommended control is not a vulnerability.\n" + _domains().validation_text(c) + _fence("candidate", json.dumps(c)) + "\n" +
             _contract('{"verdict":"supported|needs_validation|rejected","reject_reason":"required when rejected","notes":"...","proposed_reproduction":null}'))
 
 
@@ -348,7 +419,7 @@ def critic_prompt(ledger: Dict, arch: Dict, det: Dict) -> str:
 
 
 def final_prompt(c: Dict) -> str:
-    return (PRE + "Role: final record verifier. Re-check source references, root cause, severity, demonstrated impact and claimed boundary for this record, from the code.\n" +
+    return (PRE + "Role: final record verifier. Re-check source references, root cause, severity, demonstrated impact and claimed boundary for this record, from the code.\n" + _domains().final_text(c) +
             _fence("record", json.dumps(c)) + "\n" + _contract('{"verdict":"accept|revise|reject","notes":"..."}'))
 
 
@@ -364,18 +435,43 @@ class RunResult:
     candidates: List[Dict] = field(default_factory=list)
     dropped: List[Dict] = field(default_factory=list)
     ledger: Dict = field(default_factory=dict)
+    concurrency: int = 1
+
+
+def process_wave(items: List, results: List, process: Callable) -> List[bool]:
+    """Apply `process` to EVERY (item, result) pair in the fixed item order and return the per-item outcomes. A False outcome (for example a budget refusal)
+    never stops the remaining, already completed results from being merged."""
+    return [process(pid, units, doc, entry) for (pid, units), (doc, entry) in zip(items, results)]
+
+
+_LOG_LOCK = threading.Lock()
+MAX_CONCURRENCY = 4
 
 
 def _call(adapter: Adapter, role: str, prompt: str, snap: str, timeout: int, budget: Budget, log: List[Dict], from_reserve: bool = False,
-          subject: Optional[Dict] = None) -> Optional[object]:
-    if not budget.can_spend(1, from_reserve):
-        log.append({"role": role, "skipped": "budget"})
+          subject: Optional[Dict] = None, sink: Optional[List[Dict]] = None, cancel: Optional[threading.Event] = None,
+          from_floor: bool = False) -> Optional[object]:
+    """One agent invocation in its own fresh workspace. Thread-safe: the budget reservation is atomic, the log append is locked, and `sink` (when given)
+    receives this call's log entry so a concurrent caller never reads `log[-1]` that another thread wrote."""
+    def _log(e: Dict) -> Dict:
+        with _LOG_LOCK:
+            log.append(e)
+        if sink is not None:
+            sink.append(e)
+        return e
+    if cancel is not None and cancel.is_set():
+        _log({"role": role, "skipped": "cancelled"})
         return None
-    budget.spend()
+    if not budget.try_spend(1, from_reserve, from_floor):
+        _log({"role": role, "skipped": "budget"})
+        return None
     inv_id = "inv-" + secrets.token_hex(6)
     root, ws, excluded = make_workspace(snap, world_readable=bool(getattr(adapter, "world_readable_workspace", False)))  # `snap` is the repository path: every invocation gets its own fresh copy
     try:
-        r = adapter.invoke(role, prompt, ws, timeout)
+        try:
+            r = adapter.invoke(role, prompt, ws, timeout)
+        except Exception as e:  # an adapter that raises is a failed agent, not a crashed audit (and not a crashed sibling hunter)
+            r = AgentResult(False, error=f"adapter raised {type(e).__name__}", adapter=getattr(adapter, "name", "?"))
     finally:
         drop_workspace(root)
     entry = {"invocation_id": inv_id, "workspace_excluded_count": len(excluded), "role": role, "ok": r.ok, "adapter": r.adapter, "model": r.model, "provider": r.provider, "simulated": r.simulated,
@@ -384,7 +480,7 @@ def _call(adapter: Adapter, role: str, prompt: str, snap: str, timeout: int, bud
              "isolation": getattr(adapter, "isolation", "none: host process, same user as the controller")}
     if subject:
         entry["subject"] = subject  # written by the orchestrator from its own data, never from agent output
-    log.append(entry)
+    _log(entry)
     if not r.ok:
         return None
     doc = extract_json(r.text)
@@ -424,20 +520,30 @@ def review_test(adapter: Adapter, repo: str, fingerprint: str, test_rel: str, bu
 
 def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adapter] = None, critic: Optional[Adapter] = None,
               profile: str = "standard", max_invocations: Optional[int] = None, timeout: int = 900, max_playbooks: int = 12,
-              key: Optional[bytes] = None) -> RunResult:
+              key: Optional[bytes] = None, concurrency: int = 1, cancel: Optional[threading.Event] = None) -> RunResult:
     """Hunt -> validate (fresh invocation) -> critic -> final verify. Writes artifacts and returns what happened.
-    Findings leave here as needs_validation or rejected; confirmation is a separate, evidence-gated step."""
+    Findings leave here as needs_validation or rejected; confirmation is a separate, evidence-gated step.
+    `concurrency` > 1 runs the hunters of one wave and the validators of one validation round in parallel (at most MAX_CONCURRENCY), each in its own
+    fresh workspace, with an atomic budget reservation per invocation; results are merged in a fixed order so the candidate list does not depend on
+    which invocation finished first. Validators draw from the budget reserve but never from the floor reserved for final verification; critics and
+    final verification stay sequential. `cancel` stops new invocations from starting; running ones finish."""
+    if not isinstance(concurrency, int) or isinstance(concurrency, bool) or concurrency < 1:
+        raise ValueError("concurrency must be an integer >= 1")
+    concurrency = min(concurrency, MAX_CONCURRENCY)
     repo = os.path.realpath(repo)
     os.makedirs(out_dir, exist_ok=True)
     validator = validator or hunter
     critic = critic or validator
     arch = A.recon(repo)
-    pbs = A.select_playbooks(arch)[:max_playbooks]
     pb_full = {p["id"]: p for p in A.load_playbooks()}
+    from . import routing as RT
+    arch["routing_plan"] = RT.plan(arch, A.select_playbooks(arch), pb_full, max_playbooks)
+    pbs = [{"id": h["id"], "title": h["title"], "matched_signals": h["matched_signals"]} for h in arch["routing_plan"]["hunters"]]
     spec = A.PROFILES[profile]
     gate = A.budget_gate(profile, max_invocations)
     log: List[Dict] = []
     res = RunResult(out_dir, "ok")
+    res.concurrency = concurrency
     from . import coverage as COV
     derived = COV.derive_units(arch, profile) if arch.get("entry_points_ast") else []
     GENERIC = {"id": "general", "title": "General Security Review", "signals": [], "questions": [
@@ -454,6 +560,9 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
             for ac in pb_full[p["id"]]["attack_classes"][:2]:
                 ledger["units"].append(A.new_unit(f"{p['id']}:{ac}", p["id"], "see recon entry points", "untrusted input -> application", ac))
         res.incomplete_reasons.append("fallback coverage units used: architecture-aware coverage was not available for this source")
+    integ = COV.integrate_analysis(ledger, arch)   # data-flow, business-logic and lexical leads become explicit planned units (never coverage)
+    if integ["capped"]:
+        res.incomplete_reasons += ["analysis-lead integration capped: " + c for c in integ["capped"]]
     SYN = {"sql-injection": ["injection"], "command-injection": ["injection"], "code-injection": ["injection"], "template-injection": ["injection", "xss"],
            "path-traversal": ["injection", "file-upload"], "ssrf": ["ssrf"], "unsafe-deserialization": ["injection"],
            "authentication-authorization": ["token-validation", "privilege-escalation", "idor", "missing-function-check"]}
@@ -472,6 +581,11 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
             pid = next((p["id"] for p in pbs if set(want) & set(pb_full[p["id"]]["attack_classes"])), pbs[0]["id"] if pbs else "general")
             out.setdefault(pid, []).append(u)
         return out
+    sa = arch.get("source_analysis") or {}
+    if sa.get("incomplete_count") or sa.get("file_walk_truncated"):
+        shown = ", ".join(f"{r['file']} ({r['status']})" for r in sa.get("incomplete", [])[:8])
+        res.incomplete_reasons.append(f"{sa.get('incomplete_count', 0)} source file(s) not fully analysed" + (f": {shown}" if shown else "") +
+                                      ("; file walk truncated" if sa.get("file_walk_truncated") else "") + "; coverage of this code is not established")
     if derived:
         ledger_errs = COV.check_against_architecture(ledger, arch)
         res.incomplete_reasons += [f"architecture consistency: {e}" for e in ledger_errs[:5]]
@@ -480,39 +594,74 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
         res.ledger = ledger
         _write_all(res, arch, log, adapters=(hunter, validator, critic), profile=profile, gate=gate, repo=repo, key=key)
         return res
-    budget = Budget(profile, max_invocations, reserve=gate["reserved"] if max_invocations is not None else 0)
+    budget = Budget(profile, max_invocations, reserve=gate["reserved"] if max_invocations is not None else 0,
+                    floor=min(A.PROFILES[profile]["min_verifier_calls"], gate["reserved"]) if max_invocations is not None else 0)   # final verification keeps its own reserved capacity
     snaps = tempfile.mkdtemp(prefix="sdi-agent-run-")
     try:
         snap = repo
         cands: List[Dict] = []
 
+        def hunt_invoke(p: Dict, units: List[Dict], tag: str):
+            holder: List[Dict] = []
+            try:
+                doc = _call(hunter, tag + ":" + p["id"], hunter_prompt(pb_full[p["id"]], arch, units), snap, timeout, budget, log, sink=holder, cancel=cancel)
+            except Exception as e:  # one hunter's internal failure must never discard the other completed invocations of the wave
+                with _LOG_LOCK:
+                    log.append({"role": tag + ":" + p["id"], "ok": False, "error": f"hunter invocation raised {type(e).__name__}"})
+                return None, {}
+            return doc, (holder[-1] if holder else {})
+
         def hunt(p: Dict, units: List[Dict], tag: str) -> bool:
             """One hunter invocation for the units of one playbook. Returns False when the hunt could not run for lack of budget."""
+            doc, entry = hunt_invoke(p, units, tag)
+            return hunt_process(p, units, tag, doc, entry)
+
+        def hunt_many(items: List, tag: str) -> None:
+            """Run the hunters of one wave. Sequential when concurrency is 1. Otherwise the invocations run in parallel and are then processed in
+            the original item order, so merge, dedup and candidate ids are deterministic."""
+            if concurrency <= 1 or len(items) <= 1:
+                for pid, units in items:
+                    if not hunt({"id": pid}, units, tag):
+                        break
+                return
+            with ThreadPoolExecutor(max_workers=min(concurrency, len(items))) as ex:
+                futs = [ex.submit(hunt_invoke, {"id": pid}, units, tag) for pid, units in items]
+                done = [f.result() for f in futs]
+            # Every completed invocation is processed, even when another hunter of the wave was refused for budget: those results were paid for and authorised.
+            process_wave(items, done, lambda pid, units, doc, entry: hunt_process({"id": pid}, units, tag, doc, entry))
+
+        def hunt_process(p: Dict, units: List[Dict], tag: str, doc, entry: Dict) -> bool:
             mine: List[Dict] = []
-            doc = _call(hunter, tag + ":" + p["id"], hunter_prompt(pb_full[p["id"]], arch, units), snap, timeout, budget, log)
             if doc is not None:
                 bad = check_role_output("hunter", doc)
                 if bad:
-                    log[-1]["rejected"] = "schema: " + "; ".join(bad)[:300]
+                    entry["rejected"] = "schema: " + "; ".join(bad)[:300]
                     res.incomplete_reasons.append(f"{tag}:{p['id']} output rejected by the role schema")
                     doc = None
             if doc is None:
                 if not budget.can_spend(1):
-                    res.incomplete_reasons.append("budget_exhausted_before_all_playbooks_were_hunted")
+                    if "budget_exhausted_before_all_playbooks_were_hunted" not in res.incomplete_reasons:
+                        res.incomplete_reasons.append("budget_exhausted_before_all_playbooks_were_hunted")
                     return False
                 for u in units:
                     u["status"], u["limitations"] = "blocked", "hunter invocation failed or returned output outside the contract"
                 return True
             for c in (doc.get("candidates", []) if isinstance(doc, dict) else []):
+                c["source_revision"] = git_head(repo) or tree_hash(repo) or "unknown"   # orchestrator-stamped; an agent-supplied value is never trusted
                 why = check_candidate(c, repo) or missing_required(c)
                 if why:
                     res.dropped.append({"playbook": p["id"], "reasons": why})
                     continue
-                c["discovered_by"] = {"id": f"{tag}:{p['id']}", "model": log[-1]["model"], "adapter": log[-1]["adapter"]}
+                c["discovered_by"] = {"id": f"{tag}:{p['id']}", "model": entry.get("model", ""), "adapter": entry.get("adapter", "")}
                 c.setdefault("kind", "vulnerability")
                 c["id"] = candidate_id(c)
                 if any(x["id"] == c["id"] for x in cands):
                     res.dropped.append({"playbook": p["id"], "reasons": ["duplicate of an earlier candidate (same file, line, CWE and rule)"]})
+                    continue
+                same = next((x for x in cands if x["file"] == c["file"] and x["line"] == c["line"] and str(x["cwe"]) == str(c["cwe"])), None)
+                if same is not None:   # another hunter reported the same weakness under a different rule id: keep one record, remember who else saw it
+                    same.setdefault("also_reported_by", []).append(c["discovered_by"]["id"])
+                    res.dropped.append({"playbook": p["id"], "reasons": ["duplicate of an earlier candidate (same file, line and CWE, different rule id); merged"]})
                     continue
                 c["record_digest"] = candidate_digest(c)
                 cands.append(c)
@@ -535,20 +684,30 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
         final: List[Dict] = []
 
         def validate_new(start: int) -> None:
-            """Independent validation (fresh invocation, different reviewer id) for every candidate from `start` on."""
-            for i in range(start, len(cands)):
-                c = cands[i]
+            """Independent validation (fresh invocation, different reviewer id, own workspace) for every candidate from `start` on.
+            With concurrency > 1 the validator invocations run in parallel; results are processed in candidate order, so the outcome does
+            not depend on finish order. Validators draw from the reserve but never from the floor reserved for final verification."""
+            items = [(i, cands[i]) for i in range(start, len(cands))]
+
+            def v_invoke(i: int, c: Dict):
                 c["validator"] = {"id": f"validator:{i}", "model": validator.model, "adapter": validator.name}
+                holder: List[Dict] = []
+                doc = _call(validator, f"validator:{i}", validator_prompt({k: v for k, v in c.items() if k not in ("validator",)}), snap, timeout, budget, log,
+                            from_reserve=True, cancel=cancel, sink=holder,
+                            subject={"candidate_id": c["id"], "record_digest": c.get("record_digest", "")})   # reviewer provenance, written by the orchestrator
+                return doc, (holder[-1] if holder else {})
+
+            def v_process(i: int, c: Dict, doc, entry: Dict) -> bool:
                 c["confirmed_by_agent"] = False
-                doc = _call(validator, f"validator:{i}", validator_prompt({k: v for k, v in c.items() if k not in ("validator",)}), snap, timeout, budget, log, from_reserve=True)
                 if doc is not None:
                     bad = check_role_output("validator", doc)
                     if bad:
-                        log[-1]["rejected"] = "schema: " + "; ".join(bad)[:300]
+                        entry["rejected"] = "schema: " + "; ".join(bad)[:300]
                         doc = None
                 verdict = (doc or {}).get("verdict") if isinstance(doc, dict) else None
                 if doc is None:
                     res.incomplete_reasons.append(f"no usable validator verdict for {c['id']}")
+                c["validator_invocation_id"] = entry.get("invocation_id", "")
                 c["validated_digest"] = c["record_digest"]
                 c["verifier"] = {"verdict": "needs_validation", "reviewer_id": c["validator"]["id"], "notes": str((doc or {}).get("notes", ""))[:500] if isinstance(doc, dict) else "", "reject_reason": ""}
                 if verdict == "rejected":
@@ -560,23 +719,35 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
                 elif verdict not in ("supported", "needs_validation"):
                     c["verifier"]["notes"] += " (validator output unusable; stays unvalidated)"
                 c["validator_supported"] = verdict == "supported"
-                ind = A.validate_candidate({**c, "validator": c["validator"], "discovered_by": c["discovered_by"]}, strict=True)
+                cc = {**c, "validator": c["validator"], "discovered_by": c["discovered_by"]}
+                ind = A.validate_candidate(cc, strict=True)
                 c["independence_errors"] = [e for e in ind if "validator" in e or "cannot validate" in e]
+                if cc.get("independence"):   # invocation independence is recorded separately from model independence
+                    c["independence"] = cc["independence"]
                 final.append(c)
+                return True
+
+            if concurrency <= 1 or len(items) <= 1:
+                for i, c in items:
+                    doc, entry = v_invoke(i, c)
+                    v_process(i, c, doc, entry)
+                return
+            with ThreadPoolExecutor(max_workers=min(concurrency, len(items))) as ex:
+                done = [f.result() for f in [ex.submit(v_invoke, i, c) for i, c in items]]
+            process_wave(items, done, lambda i, c, doc, entry: v_process(i, c, doc, entry))
 
         # hunting waves
-        for pid, units in list(assign(ledger["units"]).items())[: spec["hunter_waves"] * 6]:
-            if not hunt({"id": pid}, units, "hunter"):
-                break
+        hunt_many(list(assign(ledger["units"]).items())[: spec["hunter_waves"] * 6], "hunter")
         validate_new(0)
         # critic and bounded follow-up hunting: review coverage, hunt what is unexamined or disputed, validate what that finds, re-evaluate
         det = A.critic(ledger, arch)
         wrong: set = set()
+        gaps_acc: list = []
         attempted: set = set()
         followup_cap = {"quick": 0, "standard": 1, "deep": 2}[profile]
         followup_done = 0
         for rnd in range(spec["critic_calls"]):
-            cdoc = _call(critic, f"critic:{rnd}", critic_prompt(ledger, arch, det), snap, timeout, budget, log, from_reserve=True)
+            cdoc = _call(critic, f"critic:{rnd}", critic_prompt(ledger, arch, det), snap, timeout, budget, log, from_reserve=True, cancel=cancel)
             if cdoc is not None:
                 bad = check_role_output("critic", cdoc)
                 if bad:
@@ -586,33 +757,37 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
                 res.incomplete_reasons.append(f"critic round {rnd} produced no usable output")
                 continue
             wrong |= set(cdoc.get("incorrect_claims", []))
+            gaps_acc.extend(cdoc.get("gaps", []))
+            gap_ids = {i for g in cdoc.get("gaps", []) for i in COV.gap_units(ledger, g)}   # an actionable critic gap can drive the bounded follow-up hunt
             for u in ledger["units"]:
                 if u["id"] in wrong and u["status"] == "covered":
                     u["status"], u["limitations"] = "planned", "critic disputed this coverage claim"
             fu = COV.follow_up(ledger, arch)          # unexamined scope becomes explicit planned units
             ledger["units"] = fu["ledger"]["units"]
             if followup_done < followup_cap:
-                todo = [u for u in ledger["units"] if u["status"] == "planned" and u["id"] not in attempted and (u["id"] in fu["added"] or u["id"] in wrong)]
+                todo = [u for u in ledger["units"] if u["status"] == "planned" and u["id"] not in attempted and (u["id"] in fu["added"] or u["id"] in wrong or u["id"] in gap_ids)]
                 if todo and budget.can_spend(1):
                     followup_done += 1
                     start = len(cands)
-                    for pid, units in list(assign(todo).items())[:3]:
-                        if not budget.can_spend(1):
-                            break
+                    items = list(assign(todo).items())[:3]
+                    for _pid, units in items:
                         attempted |= {u["id"] for u in units}
-                        if not hunt({"id": pid}, units, f"followup{followup_done}"):
-                            break
+                    hunt_many(items, f"followup{followup_done}")
                     validate_new(start)
                 elif todo:
                     res.incomplete_reasons.append("follow-up hunting skipped: no hunting budget left after the reserve for verification")
             det = A.critic(ledger, arch)
+        ledger["critic"] = {"rounds": spec["critic_calls"], "disputed_claims": sorted(wrong),
+                            "gaps": gaps_acc[:100],
+                            "gap_resolution": COV.classify_gaps(ledger, gaps_acc[:100], attempted),
+                            "note": "gaps and disputes reported by the critic role; a gap listed here is a COVERAGE gap and open work, never a vulnerability and never a finding"}
         if derived:
             res.incomplete_reasons += [f"candidate/unit association: {e}" for e in COV.link_candidates(ledger, cands)[:5]]
         # final verification of records that survived
         for c in final:
             if c["verifier"]["verdict"] == "rejected":
                 continue
-            fdoc = _call(validator, "final:" + c["validator"]["id"], final_prompt({k: c[k] for k in c if k not in ("independence_errors",)}), snap, timeout, budget, log, from_reserve=True)
+            fdoc = _call(validator, "final:" + c["validator"]["id"], final_prompt({k: c[k] for k in c if k not in ("independence_errors",)}), snap, timeout, budget, log, from_reserve=True, from_floor=True, cancel=cancel)
             if fdoc is not None:
                 bad = check_role_output("final", fdoc)
                 if bad:
@@ -640,6 +815,8 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
     summ = A.ledger_summary(ledger)
     if summ["run_status"] != "complete":
         res.incomplete_reasons.append(f"{summ['open_units']} coverage unit(s) still planned, blocked or deferred")
+    if cancel is not None and cancel.is_set():
+        res.incomplete_reasons.append("cancelled: invocations that had not started were skipped")
     if any(l.get("skipped") == "budget" for l in log):
         res.incomplete_reasons.append("budget exhausted: some invocations were skipped")
     res.run_status = "incomplete" if res.incomplete_reasons else "complete"
@@ -658,7 +835,8 @@ def _write_all(res: RunResult, arch: Dict, log: List[Dict], adapters, profile: s
             "invocations": log, "dropped_candidates": res.dropped,
             "source": {"commit": git_head(repo) if repo else "", "tree_hash": tree_hash(repo) if repo else ""},
             "agent_isolation": [getattr(a, "isolation", "none: host process, same user as the controller") for a in adapters],
-            "authenticated": bool(key)}
+            "authenticated": bool(key), "concurrency": res.concurrency,
+            "static_analysis": static_summary(arch)}
     for name, obj in (("run-metadata.json", meta), ("architecture.json", arch), ("coverage-ledger.json", res.ledger),
                       ("candidates.json", {"audit": {"target": os.path.basename(arch.get("root", "")), "source_ref": "", "hunted_cwes": []}, "candidates": [_emit_form(c) for c in res.candidates]})):
         with open(os.path.join(d, name), "w", encoding="utf-8") as fh:
@@ -667,21 +845,85 @@ def _write_all(res: RunResult, arch: Dict, log: List[Dict], adapters, profile: s
         sign_run_metadata(os.path.join(d, "run-metadata.json"), key)  # the log becomes an authenticated orchestrator record
     with open(os.path.join(d, "REPORT.md"), "w", encoding="utf-8") as fh:
         fh.write(report_markdown(res, meta))
+    with open(os.path.join(d, "FINDINGS-DETAIL.md"), "w", encoding="utf-8") as fh:
+        fh.write(detail_markdown(res))
+    with open(os.path.join(d, "NEEDS-VALIDATION.md"), "w", encoding="utf-8") as fh:
+        fh.write(needs_validation_markdown(res))
+
+
+def static_summary(arch: Dict) -> Dict:
+    t, b, r = arch.get("taint_analysis") or {}, arch.get("business_logic") or {}, arch.get("routing_plan") or {}
+    flows = t.get("flows", [])
+    return {"data_flows": {s: sum(1 for f in flows if f["state"] == s) for s in ("TAINTED", "MITIGATED", "VALIDATED", "SANITIZED")},
+            "cross_file_flows": sum(1 for f in flows if f["trust_boundary"]["cross_file"]), "uncertainty_items": len(t.get("uncertainty", [])),
+            "business_logic_candidates": {k: sum(1 for c in b.get("candidates", []) if c["kind"] == k) for k in sorted({c["kind"] for c in b.get("candidates", [])})},
+            "hunters": [(h["id"], h["basis"]) for h in r.get("hunters", [])], "skipped_hunters": r.get("skipped", []), "coverage_gaps": len(r.get("coverage_gaps", [])),
+            "note": "heuristic candidates; none is confirmed and none counts as coverage"}
+
+
+def _one_line(v, n: int = 600) -> str:
+    """Agent-written text is data: one line, no backticks or markup-significant line starts, truncated."""
+    t = " ".join(str(v if v is not None else "").split()).replace("`", "'")
+    return (t[:n] + "...") if len(t) > n else t
+
+
+_DETAIL_FIELDS = ("affected_component", "root_cause", "lower_trust_principal", "security_boundary", "affected_resource", "source_trace", "preconditions",
+                  "existing_mitigations", "demonstrated_impact", "validation_limitations")
+
+
+def detail_markdown(res: RunResult) -> str:
+    """Per-candidate record with every evidence field the agents supplied. Every entry is an UNVERIFIED candidate: nothing here is confirmed."""
+    L = ["# Candidate detail", "", "Every entry below is an unverified candidate. Agent-written fields are shown as data, shortened to one line.", ""]
+    for c in res.candidates:
+        L += [f"## {_one_line(c.get('title'), 120)}", "", f"- location: {_one_line(c.get('file'), 200)}:{_one_line(c.get('line'), 10)}",
+              f"- cwe: {_one_line(c.get('cwe'), 20)}   severity (claimed): {_one_line(c.get('severity'), 12)}   kind: {_one_line(c.get('kind', 'vulnerability'), 20)}"]
+        L += [f"- {k.replace('_', ' ')}: {_one_line(c.get(k)) or '(not provided)'}" for k in _DETAIL_FIELDS]
+        L += ["- status: unverified candidate", ""]
+    if not res.candidates:
+        L.append("No candidates.")
+    return "\n".join(L) + "\n"
+
+
+def needs_validation_markdown(res: RunResult) -> str:
+    """What stands between each candidate and a verified finding, so a reviewer knows what to do next. Never lists anything as confirmed."""
+    L = ["# Needs validation", "", "Each candidate is listed with what is still missing. Confirmation happens only through the evidence lifecycle (a reproduction that passes trusted execution), not here.", ""]
+    for c in res.candidates:
+        v = c.get("verifier") or {}
+        missing = []
+        if not c.get("validator_supported"):
+            missing.append("no independent validator support recorded")
+        if c.get("final_verification", "not_run") != "verified":
+            missing.append("final verification: " + _one_line(c.get("final_verification", "not_run"), 40))
+        missing.append("no trusted reproduction recorded in this report")
+        L += [f"- {_one_line(c.get('title'), 120)} ({_one_line(c.get('file'), 200)}:{_one_line(c.get('line'), 10)})",
+              f"  - reviewer verdict: {_one_line(v.get('verdict', 'none'), 30)}",
+              f"  - missing: {'; '.join(missing)}",
+              f"  - stated limits: {_one_line(c.get('validation_limitations')) or '(none given)'}"]
+        rl = _domains().remediation_line(c)
+        if rl:
+            L.append("  - " + rl)
+    if not res.candidates:
+        L.append("No candidates.")
+    return "\n".join(L) + "\n"
 
 
 def _emit_form(c: Dict) -> Dict:
     """Candidate in the shape emit_findings.py reads. Verdict is never `confirmed` here."""
-    ev = {k: c.get(k, "") for k in ("affected_component", "root_cause", "source_trace", "preconditions", "existing_mitigations", "demonstrated_impact", "validation_limitations")}
+    ev = {k: c.get(k, "") for k in ("affected_component", "root_cause", "source_trace", "preconditions", "existing_mitigations", "demonstrated_impact", "validation_limitations",
+                                    "reproduction_evidence", "source_revision", "lower_trust_principal", "security_boundary", "affected_resource")}
     ev["validator_supported"] = bool(c.get("validator_supported"))
     ev["final_verification"] = c.get("final_verification", "not_run")
     return {"file": c["file"], "line": c["line"], "cwe": c["cwe"], "severity": str(c["severity"]).upper(), "rule_id": c["rule_id"], "title": c["title"],
             "message": c.get("message", ""), "evidence": ev, "kind": c.get("kind", "vulnerability"), "discovered_by": c["discovered_by"].get("id", ""),
+            "validator": (c.get("validator") or {}).get("id", ""), "validator_invocation_id": c.get("validator_invocation_id", ""),
             "verifier": c["verifier"]}
 
 
 def report_markdown(res: RunResult, meta: Dict) -> str:
     live = [c for c in res.candidates if c["verifier"]["verdict"] != "rejected"]
     rej = [c for c in res.candidates if c["verifier"]["verdict"] == "rejected"]
+    vuln = [c for c in live if c.get("kind", "vulnerability") != "hardening"]
+    hard = [c for c in live if c.get("kind") == "hardening"]
     L = ["# SDI-Drift audit report", ""]
     if res.simulated:
         L += ["> **SIMULATED RUN.** At least one agent was a test double. Nothing below is an audit result.", ""]
@@ -689,10 +931,33 @@ def report_markdown(res: RunResult, meta: Dict) -> str:
     if res.incomplete_reasons:
         L += ["## Why the run is incomplete", ""] + [f"- {r}" for r in res.incomplete_reasons] + [""]
     L += ["## Confirmed vulnerabilities", "", "None from this stage. Agents cannot confirm; confirmation needs a verified evidence record (see `emit_findings.py --evidence-dir`).", ""]
-    L += ["## Unresolved candidates (need validation)", ""] + ([f"- {c['file']}:{c['line']} {c['cwe']} {c['severity']} {c['title']} (kind: {c.get('kind')}, validator supported: {c.get('validator_supported')}, final check: {c.get('final_verification', 'not_run')})" for c in live] or ["- none"]) + [""]
+    L += ["## Unresolved candidates (need validation)", ""] + ([f"- {c['file']}:{c['line']} {c['cwe']} {c['severity']} {c['title']} (validator supported: {c.get('validator_supported')}, final check: {c.get('final_verification', 'not_run')})" for c in vuln] or ["- none"]) + [""]
+    L += ["## Hardening notes (not vulnerabilities)", "", "Improvement suggestions only; no severity is assigned and none is a confirmed or candidate vulnerability.", ""] + \
+        ([f"- {c['file']}:{c['line']} {c['title']}" for c in hard] or ["- none"]) + [""]
     L += ["## Rejected candidates", ""] + ([f"- {c['file']}:{c['line']} {c['title']}: {c['verifier']['reject_reason']}" for c in rej] or ["- none"]) + [""]
     L += ["## Candidates dropped by deterministic checks", "", f"{len(res.dropped)} (bad file/line/CWE/severity); details in run-metadata.json.", ""]
     s = A.ledger_summary(res.ledger) if res.ledger.get("units") else {"counts": {}}
     L += ["## Coverage", "", f"Unit statuses: {s['counts']}", "", "Blocked, deferred and planned units are not covered.", ""]
+    units = res.ledger.get("units", [])
+    for st, label in (("blocked", "Blocked"), ("deferred", "Deferred"), ("out_of_scope", "Out of scope")):
+        named = [u for u in units if u.get("status") == st]
+        if named:
+            L += [f"{label} units ({len(named)}):", ""] + [f"- {u['id']}: {_one_line(u.get('limitations') or u.get('verification_method') or '', 140) or '(no reason recorded)'}" for u in named[:20]] + ([f"- ... and {len(named) - 20} more"] if len(named) > 20 else []) + [""]
+    crit = res.ledger.get("critic")
+    if crit:
+        L += ["Coverage critic:", ""]
+        L += [f"- rounds: {crit['rounds']}; disputed coverage claims re-opened: {len(crit['disputed_claims'])}"]
+        res_by = {(r.get("path"), r.get("reason")): r.get("state") for r in crit.get("gap_resolution", []) if isinstance(r, dict)}
+        for g in crit["gaps"][:10]:
+            L += [f"- coverage gap (not a vulnerability, not a finding; {res_by.get((str(g.get('path') or '')[:200], str(g.get('reason') or '')[:300]), 'state not recorded').replace('_', ' ')}): {_one_line(g.get('path', ''), 160)} - {_one_line(g.get('reason', ''), 200)}"]
+        if len(crit["gaps"]) > 10:
+            L += [f"- ... and {len(crit['gaps']) - 10} more gaps (see coverage-ledger.json)"]
+        L += [""]
+    sa = meta.get("static_analysis") or {}
+    if sa:
+        L += ["## Static analysis and routing (heuristic)", "", f"Data-flow candidates by state: {sa['data_flows']} ({sa['cross_file_flows']} cross-file). Business-logic candidates: {sa['business_logic_candidates'] or 'none'}. "
+              f"Analysis items it could not follow: {sa['uncertainty_items']}. Hunters in priority order: {', '.join(f'{h} ({b})' for h, b in sa['hunters']) or 'none'}. "
+              f"Skipped as redundant or over the cap: {len(sa['skipped_hunters'])}. Coverage gaps recorded: {sa['coverage_gaps']}. Parallel hunters: {meta.get('concurrency', 1)}.",
+              "These are leads for agents and reviewers. They are not findings, not coverage and not evidence of safety. Details: architecture.json.", ""]
     L += ["## Limits", "", "No confirmed vulnerability does not mean the application is secure. Agent findings are probabilistic and unreproduced until evidence-gated.", ""]
     return "\n".join(L)

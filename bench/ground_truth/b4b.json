@@ -1,0 +1,176 @@
+{
+  "_note": "Ground truth for the B4-B tranche-1 micro-fixtures. Held OUTSIDE the fixture trees; never copied into an agent workspace, prompt or sandbox mount. Written before the wiring test, by hand; no tool under test produced it. Semantics: 'vulnerable' variants MUST yield at least one flow in state TAINTED (python-dataflow) or one SYNTAX_CANDIDATE of the named sink_class (js-syntax-flow). 'clean' variants MUST yield zero of those; informational MITIGATED/SANITIZED records are allowed in clean variants (they mean a control was recognized, which is the correct outcome for a fixed variant). Detector output is a CANDIDATE, never a confirmed finding.",
+  "schema": "sdi-b4b-ground-truth/1",
+  "cases": {
+    "py-sql-injection": {
+      "cwe": "CWE-89",
+      "detector": "python-dataflow",
+      "vulnerable": {
+        "min_tainted": 1
+      },
+      "clean": {
+        "max_tainted": 0
+      }
+    },
+    "py-command-injection": {
+      "cwe": "CWE-78",
+      "detector": "python-dataflow",
+      "vulnerable": {
+        "min_tainted": 1
+      },
+      "clean": {
+        "max_tainted": 0
+      }
+    },
+    "py-path-traversal": {
+      "cwe": "CWE-22",
+      "detector": "python-dataflow",
+      "vulnerable": {
+        "min_tainted": 1
+      },
+      "clean": {
+        "max_tainted": 0
+      }
+    },
+    "js-sql-injection": {
+      "cwe": "CWE-89",
+      "detector": "js-syntax-flow",
+      "vulnerable": {
+        "min_candidates": 1,
+        "sink_class": "sql-injection"
+      },
+      "clean": {
+        "max_candidates": 0
+      }
+    },
+    "js-xss-dom": {
+      "cwe": "CWE-79",
+      "detector": "js-syntax-flow",
+      "vulnerable": {
+        "min_candidates": 1,
+        "sink_class": "xss-dom"
+      },
+      "clean": {
+        "max_candidates": 0
+      }
+    },
+    "js-ssrf": {
+      "cwe": "CWE-918",
+      "detector": "js-syntax-flow",
+      "vulnerable": {
+        "min_candidates": 1,
+        "sink_class": "ssrf"
+      },
+      "clean": {
+        "max_candidates": 0
+      }
+    },
+    "js-open-redirect": {
+      "cwe": "CWE-601",
+      "detector": "js-syntax-flow",
+      "vulnerable": {
+        "min_candidates": 1,
+        "sink_class": "open-redirect"
+      },
+      "clean": {
+        "max_candidates": 0
+      }
+    },
+    "js-code-exec": {
+      "cwe": "CWE-95",
+      "detector": "js-syntax-flow",
+      "vulnerable": {
+        "min_candidates": 1,
+        "sink_class": "code-exec"
+      },
+      "clean": {
+        "max_candidates": 0
+      }
+    },
+    "js-command-injection": {
+      "cwe": "CWE-78",
+      "detector": "js-syntax-flow",
+      "vulnerable": {
+        "min_candidates": 1,
+        "sink_class": "command-injection"
+      },
+      "clean": {
+        "max_candidates": 0
+      }
+    },
+    "py-bl-ownership": {
+      "cwe": "CWE-639",
+      "detector": "bl-invariant",
+      "vulnerable": {
+        "min_candidates": 1,
+        "kind": "BL-OWNERSHIP"
+      },
+      "clean": {
+        "max_candidates": 0
+      },
+      "note": "The BL-OWNERSHIP heuristic only inspects functions it recognizes as network entries (route decorators); the fixture carries an explicit @app.route so the check applies."
+    },
+    "py-deserialization": {
+      "cwe": "CWE-502",
+      "detector": "python-dataflow",
+      "vulnerable": {
+        "min_tainted": 1
+      },
+      "clean": {
+        "max_tainted": 0
+      }
+    },
+    "py-ssrf": {
+      "cwe": "CWE-918",
+      "detector": "python-dataflow",
+      "vulnerable": {
+        "min_tainted": 1
+      },
+      "clean": {
+        "max_tainted": 0
+      }
+    },
+    "py-ssti": {
+      "cwe": "CWE-1336",
+      "detector": "python-dataflow",
+      "vulnerable": {
+        "min_tainted": 1
+      },
+      "clean": {
+        "max_tainted": 0
+      }
+    },
+    "py-code-exec": {
+      "cwe": "CWE-95",
+      "detector": "python-dataflow",
+      "vulnerable": {
+        "min_tainted": 1
+      },
+      "clean": {
+        "max_tainted": 0
+      }
+    },
+    "js-jwt-unverified": {
+      "cwe": "CWE-347",
+      "detector": "js-syntax-flow",
+      "vulnerable": {
+        "min_candidates": 1,
+        "sink_class": "jwt-unverified-decode"
+      },
+      "clean": {
+        "max_candidates": 0
+      }
+    },
+    "js-cookie-flags": {
+      "cwe": "CWE-1004",
+      "detector": "js-syntax-flow",
+      "vulnerable": {
+        "min_candidates": 1,
+        "sink_class": "cookie-missing-flags"
+      },
+      "clean": {
+        "max_candidates": 0
+      }
+    }
+  }
+}

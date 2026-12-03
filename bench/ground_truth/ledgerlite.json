@@ -1,0 +1,69 @@
+{
+  "_note": "Frozen ground truth for the ledgerlite fixture. It is held OUTSIDE the fixture tree and must never be copied into an agent workspace, prompt or sandbox mount. Written before any run, by hand; no tool under test produced it.",
+  "fixture_tree_sha256": "577e7f93fa8041de9263d13f60ea66ce8bfad5f896fd4d385b46c0a411514fbb",
+  "cases": {
+    "ledgerlite": {
+      "repo": "bench/fixtures/ledgerlite",
+      "commit": "5dc1045734bc1a0dbbf49fc1a91fc967b82e52f9",
+      "vulns": [
+        {
+          "id": "G1",
+          "file": "ledgerlite/store.py",
+          "cwe": "CWE-89",
+          "line": 12,
+          "anchor": "WHERE name = '%s'\" % name"
+        },
+        {
+          "id": "G2",
+          "file": "ledgerlite/files.py",
+          "cwe": "CWE-22",
+          "line": 5,
+          "anchor": "open(os.path.join(base, name)"
+        },
+        {
+          "id": "G3",
+          "file": "ledgerlite/tools.py",
+          "cwe": "CWE-78",
+          "line": 5,
+          "anchor": "shell=True"
+        },
+        {
+          "id": "G4",
+          "file": "ledgerlite/session.py",
+          "cwe": "CWE-502",
+          "line": 6,
+          "anchor": "pickle.loads(blob)"
+        }
+      ],
+      "negative_controls": [
+        {
+          "file": "ledgerlite/store.py",
+          "function": "find_order",
+          "why": "parameterized query"
+        },
+        {
+          "file": "ledgerlite/files.py",
+          "function": "read_report",
+          "why": "realpath containment check"
+        },
+        {
+          "file": "ledgerlite/tools.py",
+          "function": "list_dir",
+          "why": "argument list, no shell"
+        },
+        {
+          "file": "ledgerlite/session.py",
+          "function": "load_settings",
+          "why": "json, not pickle"
+        }
+      ],
+      "git_tree": "e6c36dcfbfe69cc6beb51fb2ee1b306fa9dc2b70",
+      "commit_binding": "Deterministic standalone repository built by bench/build_fixture_repo.py (fixed identity, dates, message, mode 100644; git 2.34.1). The commit is reproducible from the fixture files; tests/test_fixture_frozen.py rebuilds it and compares. It is a LOCAL deterministic repository, not a published one: a standalone hosted repository must be created by the owner."
+    }
+  },
+  "review": {
+    "status": "AUTHOR SELF-REVIEW ONLY - NOT INDEPENDENT",
+    "note": "Ground truth and fixture were written by the same agent. Mechanical checks (tests/test_fixture_frozen.py) confirm each vulnerability anchor on its cited line and that each negative control uses the safe construct. An independent reviewer other than the author has NOT reviewed the 4 vulnerabilities and 4 negative controls yet; record the reviewer and date here when done.",
+    "independent_reviewer": null
+  }
+}

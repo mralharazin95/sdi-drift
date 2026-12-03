@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (Stage 4, standards, SARIF, adapters)
+- Versioned standards registry with official URLs and retrieval date (`sdi-drift standards`); OWASP Top 10:2025 CWE mapping added as `owasp_top10_2025` next to the unchanged 2021 key. ASVS 5.0.0 is NOT mapped yet (code still maps 4.0.3).
+- `sdi_drift/assessment.py`, `assess-check`: requirement statuses (not_assessed ... not_applicable_with_justification); scanner rules and CWE tags never count as passed; no compliance percentages.
+- `sarif-export`: SARIF 2.1.0 out; failed or missing tools become unsuccessful invocations, never zero findings. No CVSS computed.
+- Experimental Hadolint and Trivy adapters (synthetic fixtures only, never run against the real tools). New finding category `iac`. Not done: CodeQL, Checkov, CVSS 4.0 calculation. ADR 0005.
+
 ## Unreleased (Stage 3b, orchestration)
 - `sdi-drift audit-run`, `sdi_drift/orchestrate.py`: adapter-based multi-agent audit (hunters, independent validators, critic, final verification), budget reserves, run metadata and REPORT.md. Agents cannot confirm. Tested with a test double and a stub program only. ADR 0004.
 

@@ -27,6 +27,7 @@ def _sev_from_label(s: Optional[str]) -> str:
 def _finish(f: NFinding) -> NFinding:
     t = tag(f.cwe)
     f.owasp_top10_2021, f.cwe_top25_2025 = t["owasp_top10_2021"], t["cwe_top25_2025"]
+    f.owasp_top10_2025 = t["owasp_top10_2025"]
     return f
 
 
@@ -321,5 +322,90 @@ class NpmAudit(Adapter):
         return res, {"cwe_coverage": {1395, 1104, 1026}, "ruleset_hash": "npm-advisory-live"}
 
 
-REGISTRY = {c.name: c for c in (Semgrep, Bandit, Gitleaks, OsvScanner, PipAudit, NpmAudit)}
+class Hadolint(Adapter):
+    """EXPERIMENTAL. Parser written from hadolint's documented JSON format and tested on a hand-written synthetic fixture only."""
+    name, category, binary = "hadolint", "iac", "hadolint"
+    ok_exit = (0, 1)
+
+    def targets_present(self, src):
+        return any(f == "Dockerfile" or f.startswith("Dockerfile.") or f.endswith(".Dockerfile")
+                   for _, _, fs in os.walk(src) for f in fs)
+
+    def _files(self, src):
+        return sorted(os.path.relpath(os.path.join(d, f), src) for d, _, fs in os.walk(src) for f in fs
+                      if f == "Dockerfile" or f.startswith("Dockerfile.") or f.endswith(".Dockerfile"))[:200]
+
+    def run(self, src, workdir, timeout=900):
+        run = ToolRun(self.name, self.category)
+        exe = self.path()
+        if not exe:
+            run.status, run.note = "not_installed", "hadolint not found on PATH"
+            return run, []
+        if not self.targets_present(src):
+            run.status, run.note = "skipped", "no Dockerfile in the source tree"
+            return run, []
+        run.version = self.version()
+        argv = [exe, "--no-fail", "-f", "json"] + self._files(src)
+        run.command = " ".join(argv)
+        try:
+            p = subprocess.run(argv, cwd=src, capture_output=True, text=True, timeout=timeout)
+        except (OSError, subprocess.SubprocessError) as e:
+            run.status, run.note = "failed", str(e)[:200]
+            return run, []
+        out = os.path.join(workdir, "hadolint.out")
+        open(out, "w", encoding="utf-8").write(p.stdout)
+        if p.returncode not in (0, 1):
+            run.status, run.note = "failed", f"exit {p.returncode}: {p.stderr.strip()[-300:]}"
+            return run, []
+        try:
+            fnd, info = self.parse(out, src)
+        except (ValueError, KeyError, TypeError, json.JSONDecodeError) as e:
+            run.status, run.note = "failed", f"could not read hadolint output: {e}"
+            return run, []
+        run.ruleset_hash, run.cwe_coverage, run.finding_count = info["ruleset_hash"], [], len(fnd)
+        run.config_hash = hashlib.sha256(run.command.encode()).hexdigest()[:12]
+        return run, [_finish(f) for f in fnd]
+
+    def parse(self, out, src):
+        items = json.load(open(out, encoding="utf-8"))
+        if not isinstance(items, list):
+            raise ValueError("expected a JSON list")
+        sev = {"error": "HIGH", "warning": "MEDIUM", "info": "LOW", "style": "LOW"}
+        res = []
+        for it in items:
+            fn = normalize_path(it.get("file", ""))
+            # hadolint rules are best-practice rules with no CWE: stay honest and use the 'unknown' marker
+            res.append(NFinding(make_id("hadolint", it["code"], fn, str(it.get("line"))), "hadolint", "iac", it["code"], "_UNKNOWN_",
+                                sev.get(str(it.get("level")).lower(), "MEDIUM"), fn, int(it.get("line", 0)), str(it.get("message", ""))[:300]))
+        return res, {"ruleset_hash": "hadolint-live"}
+
+
+class Trivy(Adapter):
+    """EXPERIMENTAL. Parser written from Trivy's documented JSON report and tested on a hand-written synthetic fixture only.
+    Covers vulnerabilities and misconfigurations from `trivy fs`; secrets are left to gitleaks."""
+    name, category, binary = "trivy", "dependencies", "trivy"
+    version_args = ["--version"]
+
+    def argv(self, src, out):
+        return [self.binary, "fs", "--quiet", "--format", "json", "--output", out, "--scanners", "vuln,misconfig", "--exit-code", "0", "."]
+
+    def parse(self, out, src):
+        doc = json.load(open(out, encoding="utf-8"))
+        res = []
+        for r in doc.get("Results") or []:
+            tgt = normalize_path(r.get("Target", ""))
+            for v in r.get("Vulnerabilities") or []:
+                cwes = v.get("CweIDs") or []
+                res.append(NFinding(make_id("trivy", v["VulnerabilityID"], tgt, v.get("PkgName", "")), "trivy", "dependencies", v["VulnerabilityID"],
+                                    cwes[0] if cwes else DEP_CWE, _sev_from_label(v.get("Severity")), tgt, 0,
+                                    f"{v.get('PkgName')} {v.get('InstalledVersion')}: {v.get('Title') or v['VulnerabilityID']}"[:300],
+                                    evidence={"package": str(v.get("PkgName", "")).lower(), "fixed_version": v.get("FixedVersion", "")}))
+            for m in r.get("Misconfigurations") or []:
+                line = int(((m.get("CauseMetadata") or {}).get("StartLine")) or 0)
+                res.append(NFinding(make_id("trivy", m["ID"], tgt, str(line)), "trivy", "iac", m["ID"], "_UNKNOWN_",
+                                    _sev_from_label(m.get("Severity")), tgt, line, str(m.get("Title") or m.get("Message", ""))[:300]))
+        return res, {"cwe_coverage": set(), "ruleset_hash": "trivy-live"}
+
+
+REGISTRY = {c.name: c for c in (Semgrep, Bandit, Gitleaks, OsvScanner, PipAudit, NpmAudit, Hadolint, Trivy)}
 DEFAULT_TOOLS = ["semgrep", "bandit", "gitleaks", "osv-scanner", "pip-audit", "npm-audit"]

@@ -39,6 +39,11 @@ from . import execprofile as X
 SCHEMA = "sdi-evidence/1"
 OUTCOME_PREFIX = "SDI-EVIDENCE-OUTCOME "
 ALLOWED_OUTCOMES = ("boundary_violated",)
+# Stable reason texts, referenced by exact equality (never by prefix) by consumers that tolerate specific reasons
+R_NO_OUTCOME = "observed outcome does not show the claimed security boundary violation"
+R_NO_OUTCOME_LINE = "collected stdout does not contain the expected outcome line for this fingerprint"
+R_APPROVAL_MISMATCH = "review approval does not match the evidence"
+R_TREE_INCOMPLETE = "source-tree attestation is incomplete (truncated or unreadable files)"
 MAX_OUTPUT = 1 << 20
 # argv[0] values the controller accepts; the test path is always a separate, validated argument
 ALLOWED_RUNNERS = {
@@ -71,7 +76,11 @@ def tree_hash(root: str, max_files: int = 20000) -> str:
     """Hash of the working tree (paths + content), excluding .git. Symlinks are hashed as links, never followed."""
     h = hashlib.sha256()
     n = 0
-    for d, dirs, files in os.walk(root):
+    bad_read = False
+    def _err(_e):
+        nonlocal bad_read
+        bad_read = True
+    for d, dirs, files in os.walk(root, onerror=_err):
         dirs[:] = sorted(x for x in dirs if x != ".git")
         for f in sorted(files):
             p = os.path.join(d, f)
@@ -87,7 +96,13 @@ def tree_hash(root: str, max_files: int = 20000) -> str:
                     h.update(sha256_file(p).encode())
                 except OSError:
                     h.update(b"unreadable")
-    return h.hexdigest()
+                    bad_read = True
+    return h.hexdigest() + ("+unreadable" if bad_read else "")
+
+
+def tree_complete(th) -> bool:
+    """A source-tree attestation is usable only if it is a plain 64-hex digest: no truncation or unreadable-file marker (NEW-10)."""
+    return isinstance(th, str) and len(th) == 64 and all(c in "0123456789abcdef" for c in th)
 
 
 def git_head(root: str) -> str:
@@ -515,7 +530,7 @@ def check_approval(store_real: str, rec: Dict, fingerprint: str, run_id: str, ke
     for k, want in (("audit_run_id", run_id), ("finding_fingerprint", fingerprint), ("test_file_hash", rec.get("test_file_hash")),
                     ("commit_sha", rec.get("commit_sha"))):
         if a.get(k) != want:
-            why.append(f"review approval does not match the evidence ({k})")
+            why.append(R_APPROVAL_MISMATCH + f" ({k})")
     if not str(a.get("reviewer_id", "")).strip() or a.get("reviewer_id") == a.get("discovered_by"):
         why.append("review approval has no independent reviewer identity")
     if strict_provenance:
@@ -695,7 +710,10 @@ def verify_evidence(evidence_id: str, store: str, repo: str, run_id: str, finger
     head = git_head(repo_real)
     if not rec["commit_sha"] or rec["commit_sha"] != head:
         why.append("reviewed commit does not match the current source revision")
-    if rec["source_tree_hash"] != tree_hash(repo_real):
+    _now_tree = tree_hash(repo_real)
+    if not tree_complete(rec["source_tree_hash"]) or not tree_complete(_now_tree):
+        why.append(R_TREE_INCOMPLETE)
+    elif rec["source_tree_hash"] != _now_tree:
         why.append("source tree hash does not match the current tree")
     tf = rec["test_file"]
     if not isinstance(tf, str) or validate_request(Request("python", tf, fingerprint), repo_real):
@@ -746,7 +764,7 @@ def verify_evidence(evidence_id: str, store: str, repo: str, run_id: str, finger
     if not rec["container_image_digest"]:
         why.append("container image digest was not recorded")
     if rec["expected_outcome"] not in ALLOWED_OUTCOMES or rec["observed_outcome"] != rec["expected_outcome"]:
-        why.append("observed outcome does not show the claimed security boundary violation")
+        why.append(R_NO_OUTCOME)
     art_root = os.path.join(store_real, "artifacts")
     seen = {}
     arts = rec["artifacts"] if isinstance(rec["artifacts"], list) else []
@@ -778,7 +796,7 @@ def verify_evidence(evidence_id: str, store: str, repo: str, run_id: str, finger
             with open(os.path.join(store_real, so[0]["path"]), "rb") as fh:
                 data = fh.read()
             if _observed(data, fingerprint) != rec["expected_outcome"]:
-                why.append("collected stdout does not contain the expected outcome line for this fingerprint")
+                why.append(R_NO_OUTCOME_LINE)
         except OSError:
             why.append("stdout artifact could not be read")
     sig = rec.get("signature")
