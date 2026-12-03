@@ -149,6 +149,28 @@
       "clean": {
         "max_tainted": 0
       }
+    },
+    "js-jwt-unverified": {
+      "cwe": "CWE-347",
+      "detector": "js-syntax-flow",
+      "vulnerable": {
+        "min_candidates": 1,
+        "sink_class": "jwt-unverified-decode"
+      },
+      "clean": {
+        "max_candidates": 0
+      }
+    },
+    "js-cookie-flags": {
+      "cwe": "CWE-1004",
+      "detector": "js-syntax-flow",
+      "vulnerable": {
+        "min_candidates": 1,
+        "sink_class": "cookie-missing-flags"
+      },
+      "clean": {
+        "max_candidates": 0
+      }
     }
   }
 }

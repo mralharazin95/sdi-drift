@@ -113,3 +113,30 @@ class RouteTests(unittest.TestCase):
 
     def test_never_raises(self):
         analyze_routes("app.get( ;;; router.use(")
+
+class WebAuthTests(unittest.TestCase):
+    def test_jwt_decode_without_verify_flagged(self):
+        c = analyze_source("const claims = jwt.decode(token);")
+        self.assertEqual([x["sink_class"] for x in c], ["jwt-unverified-decode"])
+
+    def test_jwt_verify_in_file_suppresses(self):
+        c = analyze_source("const a = jwt.verify(t, s);\nconst b = jwt.decode(t);")
+        self.assertEqual(c, [])
+
+    def test_cookie_missing_secure_flagged(self):
+        c = analyze_source("res.cookie('s', v, { httpOnly: true });")
+        self.assertEqual([x["sink_class"] for x in c], ["cookie-missing-flags"])
+        self.assertIn("secure", c[0]["note"])
+
+    def test_cookie_full_flags_clean(self):
+        c = analyze_source("res.cookie('s', v, { httpOnly: true, secure: true });")
+        self.assertEqual(c, [])
+
+    def test_cookie_nonliteral_options_unexamined_not_flagged(self):
+        c = analyze_source("res.cookie('s', v, opts);")
+        self.assertEqual(c, [])
+
+    def test_all_candidates_labelled(self):
+        for c in analyze_source("const a = jwt.decode(t);\nres.cookie('s', v, {});"):
+            self.assertEqual(c["status"], "CANDIDATE")
+            self.assertEqual(c["level"], "syntax-heuristic")

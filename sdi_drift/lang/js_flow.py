@@ -59,6 +59,62 @@ LEVEL_TEXT = (
     "callback flow. Output is CANDIDATES for the audit path, never findings."
 )
 
+_AUTH_LEVEL_TEXT = (
+    "syntax-heuristic web/auth checks: token-level pattern checks only. "
+    "jwt-unverified-decode fires when jwt.decode( appears and jwt.verify( "
+    "appears nowhere in the same FILE (verification elsewhere is not seen). "
+    "cookie-missing-flags fires when a res.cookie( call's literal options "
+    "object lacks httpOnly: true or secure: true (non-literal options are "
+    "not evaluated). Both are CANDIDATES, never findings."
+)
+
+_COOKIE_NAMES = {"res", "reply", "response"}
+
+
+def web_auth_candidates(src: str) -> List[dict]:
+    """Token-level web/auth candidates: JWT decode without verify (file scope),
+    cookie calls whose literal options lack httpOnly/secure. Never raises."""
+    out: List[dict] = []
+    toks = tokenize(src)
+    has_jwt_verify = any(
+        t.kind == "ident" and t.text == "verify" and i >= 2
+        and toks[i - 1].text == "." and toks[i - 2].kind == "ident"
+        and toks[i - 2].text == "jwt"
+        for i, t in enumerate(toks))
+    for i, t in enumerate(toks):
+        if t.kind != "ident":
+            continue
+        if t.text == "decode" and i >= 2 and toks[i - 1].text == "." \
+                and toks[i - 2].kind == "ident" and toks[i - 2].text == "jwt" \
+                and i + 1 < len(toks) and toks[i + 1].text == "(" \
+                and not has_jwt_verify:
+            out.append({"sink_class": "jwt-unverified-decode",
+                        "sink": "jwt.decode", "function": "<file>",
+                        "line": t.line, "level": "syntax-heuristic",
+                        "status": "CANDIDATE",
+                        "note": "jwt.verify never appears in this file; verification in another file is not seen"})
+        if t.text == "cookie" and i >= 2 and toks[i - 1].text == "." \
+                and toks[i - 2].kind == "ident" \
+                and toks[i - 2].text in _COOKIE_NAMES \
+                and i + 1 < len(toks) and toks[i + 1].text == "(":
+            args, _ = _call_args(toks, i + 1)
+            if not any(a.text == "{" for a in args):
+                continue  # non-literal options: unexamined, not flagged
+            keys = {toks_j.text: toks_j2.text
+                    for j, toks_j in enumerate(args)
+                    if toks_j.kind == "ident" and j + 2 < len(args)
+                    and args[j + 1].text == ":"
+                    for toks_j2 in [args[j + 2]]}
+            if keys.get("httpOnly") != "true" or keys.get("secure") != "true":
+                missing = [k for k in ("httpOnly", "secure")
+                           if keys.get(k) != "true"]
+                out.append({"sink_class": "cookie-missing-flags",
+                            "sink": ".cookie", "function": "<file>",
+                            "line": t.line, "level": "syntax-heuristic",
+                            "status": "CANDIDATE",
+                            "note": "literal options lack " + " and ".join(missing) + ": true; non-literal options are not evaluated"})
+    return out
+
 
 def _is_source(tokens: List[Token]) -> Set[str]:
     """Roots observed in this token list that are source-grounded."""
@@ -238,6 +294,7 @@ def analyze_source(src: str) -> List[dict]:
     for fn in function_scopes(stmts):
         label = fn["name"] or "<anonymous@%d>" % fn["line"]
         out.extend(_flow(split_statements(fn["body"]), label))
+    out.extend(web_auth_candidates(src))
     seen = set()
     deduped = []
     for c in out:

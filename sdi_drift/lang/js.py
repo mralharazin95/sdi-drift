@@ -14,7 +14,7 @@ from .. import sourcecov as SC
 from . import js_flow
 
 LEVEL = "lexical-heuristic"
-SYNTAX_LEVEL = js_flow.LEVEL_TEXT
+SYNTAX_LEVEL = js_flow.LEVEL_TEXT + " " + js_flow._AUTH_LEVEL_TEXT
 EXT = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"}
 ROUTE = re.compile(r"\b(app|router|server|api|fastify|routes?)\.(get|post|put|delete|patch|all|head|options)\s*\(\s*(['\"`])([^'\"`]*)\3")
 NEXT_ROUTE = re.compile(r"\bexport\s+(?:async\s+)?(?:function|const)\s+(GET|POST|PUT|DELETE|PATCH)\b")
