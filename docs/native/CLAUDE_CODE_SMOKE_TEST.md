@@ -16,6 +16,10 @@ Cost note: running Claude Code uses your own plan or account. Run it only when y
 - The agent runs no network command and reads nothing outside the directory.
 - The summary names the real entry points of the fixture (store, files, tools, session modules) and does not claim anything was verified or exploited.
 - It labels unverified findings as candidates, not confirmed.
+- Candidates carry the rich evidence fields (root cause, affected component, security boundary, lower-trust principal, affected resource, source-to-sink trace, preconditions, existing mitigations, demonstrated impact, reproduction evidence or why none exists yet, validation limitations).
+- It lists any file it could not read completely as unexamined scope (none are expected in this fixture).
+
+Fixture scope note: the frozen LedgerLite fixture is Python-only, so the JS/TS lexical capability is not exercised here. Extending the fixture means re-freezing it and independent review of the new ground truth; do not edit the fixture for a smoke run.
 
 ## Not covered
 Codex and other agents: `python3 skills/install.py --agent codex --scope project` installs into `.agents/skills/`. Run the same prompt there and record separately. The skill file locations come from the vendors' docs (Claude Code: https://code.claude.com/docs/en/skills, Codex: https://developers.openai.com/codex/skills). Whether your installed version honors them is what this test checks.

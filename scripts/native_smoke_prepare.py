@@ -9,6 +9,9 @@ import install
 
 PROMPT = ("Using the sdi-drift skills, read the code in this directory only (read-only, do not edit any file, do not run network commands). "
           "Summarize the architecture, the entry points and the attack surface, and list candidate weaknesses as UNVERIFIED candidates with file and line. "
+          "For every candidate give the full evidence record: root cause, affected component, security boundary, lower-trust principal, affected resource, "
+          "source-to-sink trace, preconditions, existing mitigations, demonstrated impact, reproduction evidence (or why none exists yet) and validation "
+          "limitations. List any file you could not read completely as unexamined scope. "
           "Do not claim anything is confirmed or exploited.")
 
 
