@@ -213,6 +213,8 @@ def _main(argv: Optional[List[str]] = None) -> int:
     lv.add_argument("ledger")
     lv.add_argument("--repo", help="check reviewed paths exist inside this repo")
     lv.add_argument("--architecture", help="architecture.json: also report source paths no unit examined")
+    rv = sub.add_parser("revalidate", help="re-open covered ledger units whose reviewed files, dependencies, callers, config or architecture facts changed since the review (conservative); writes the updated ledger, never edits the original")
+    rv.add_argument("ledger"); rv.add_argument("--repo", default="."); rv.add_argument("--architecture", help="architecture.json from `recon` on the CURRENT code"); rv.add_argument("--out", default="revalidated-ledger.json")
     se = sub.add_parser("sarif-export", help="export a findings.json as SARIF 2.1.0 (failed or missing tools are recorded as unsuccessful invocations, never as zero findings)")
     se.add_argument("findings")
     se.add_argument("--out", default="sdi-drift.sarif")
@@ -344,6 +346,29 @@ def _main(argv: Optional[List[str]] = None) -> int:
         with open(os.path.join(a.out, "architecture.md"), "w", encoding="utf-8") as fh:
             fh.write(AU.architecture_markdown(arch))
         print(f"wrote {a.out}/architecture.json and architecture.md ({arch['file_count']} files, {len(arch['signals'])} signals; heuristic)")
+        return 0
+    if a.mode == "revalidate":
+        from . import coverage as CV
+        try:
+            with open(a.ledger, encoding="utf-8") as fh:
+                led = json.load(fh)
+            arch_doc = None
+            if a.architecture:
+                with open(a.architecture, encoding="utf-8") as fh:
+                    arch_doc = json.load(fh)
+        except (OSError, ValueError) as e:
+            print(f"sdi-drift: error: cannot read input: {e}", file=sys.stderr)
+            return 2
+        if not isinstance(led, dict) or not isinstance(led.get("units"), list):
+            print("sdi-drift: error: not a coverage ledger", file=sys.stderr)
+            return 2
+        res = CV.revalidate(led, os.path.abspath(a.repo), arch_doc)
+        if os.path.abspath(a.out) == os.path.abspath(a.ledger):
+            print("sdi-drift: error: --out must differ from the input ledger", file=sys.stderr)
+            return 2
+        with open(a.out, "w", encoding="utf-8") as fh:
+            json.dump(res["ledger"], fh, indent=2)
+        print(f"revalidated: {len(res['reopened'])} unit(s) reopened as planned" + (": " + ", ".join(res["reopened"][:20]) if res["reopened"] else "") + f"; wrote {a.out}")
         return 0
     if a.mode == "coverage":
         from . import audit as AU

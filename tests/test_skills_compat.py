@@ -53,7 +53,7 @@ class Skills(unittest.TestCase):
 
     def test_dry_run_writes_nothing_and_copies_no_symlinks_or_caches(self):
         d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d, True)
-        self.assertEqual(len(I.install("all", "user", d, d, dry=True)), 4); self.assertEqual(os.listdir(d), [])
+        self.assertEqual(len(I.install("all", "user", d, d, dry=True)), 2 * len(I.SKILLS)); self.assertEqual(os.listdir(d), [])
         I.install("claude", "user", d, d)
         for r, ds, fs in os.walk(d):
             self.assertFalse([x for x in ds + fs if os.path.islink(os.path.join(r, x)) or x == "__pycache__" or x.endswith(".pyc")])

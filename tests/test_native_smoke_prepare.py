@@ -8,7 +8,7 @@ class Prepare(unittest.TestCase):
         d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d, True); dest = os.path.join(d, "s")
         r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "native_smoke_prepare.py"), "--dest", dest], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        for s in ("sdi-drift", "sdi-drift-audit"):
+        for s in ("sdi-drift", "sdi-drift-audit", "sdi-drift-workflows"):
             self.assertTrue(os.path.isfile(os.path.join(dest, ".claude", "skills", s, "SKILL.md")))
         self.assertEqual(subprocess.run(["git", "-C", dest, "status", "--porcelain"], capture_output=True, text=True).stdout.strip(), "")
         self.assertIn("UNVERIFIED", r.stdout)

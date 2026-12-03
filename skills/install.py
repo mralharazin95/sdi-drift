@@ -9,7 +9,7 @@ Existing skills are never overwritten without --force."""
 import argparse, os, shutil, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SKILLS = ("sdi-drift", "sdi-drift-audit")
+SKILLS = ("sdi-drift", "sdi-drift-audit", "sdi-drift-workflows")
 TARGETS = {"claude": ".claude/skills", "codex": ".agents/skills"}
 
 

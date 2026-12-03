@@ -2991,7 +2991,7 @@
    "name": "Material-change revalidation",
    "upstream_reference": "RECONNAISSANCE.md prior-run input",
    "required_behavior": "Re-review only what a change affects",
-   "current_implementation": "coverage.impact_scope and revalidate (NEW-06), Python import graph",
+   "current_implementation": "coverage.impact_scope and revalidate (NEW-06), Python import graph; CLI `sdi-drift revalidate`",
    "status": "IMPLEMENTED_UNIT_TESTED",
    "priority": "P1",
    "dependencies": [
@@ -2999,7 +2999,8 @@
    ],
    "acceptance_criteria": "Non-Python impact analysis",
    "automated_test_evidence": [
-    "tests/test_audit.py"
+    "tests/test_audit.py",
+    "tests/test_workflows_skill.py"
    ],
    "real_agent_validation": "NOT_RUN",
    "limitations": "Python imports only; conservative invalidation otherwise"
@@ -3083,6 +3084,26 @@
   },
   {
    "id": "CAP-P21",
+   "key": "native-workflows",
+   "kind": "process",
+   "name": "Native agent workflows (Claude Code, Codex)",
+   "upstream_reference": "SKILL.md (entry skill)",
+   "required_behavior": "Six user-facing workflows in the host agent without an API key",
+   "current_implementation": "skills/sdi-drift-workflows plus sdi-drift and sdi-drift-audit skills, skills/install.py",
+   "status": "PARTIAL",
+   "priority": "P1",
+   "dependencies": [],
+   "acceptance_criteria": "A real Claude Code and Codex smoke test recorded by the owner",
+   "automated_test_evidence": [
+    "tests/test_workflows_skill.py",
+    "tests/test_skills_compat.py",
+    "tests/test_native_smoke_prepare.py"
+   ],
+   "real_agent_validation": "NOT_RUN",
+   "limitations": "Structural tests only: neither agent has been run with the skills"
+  },
+  {
+   "id": "CAP-P22",
    "key": "interop",
    "kind": "process",
    "name": "Cloudflare artifact import and export",
