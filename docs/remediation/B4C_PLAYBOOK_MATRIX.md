@@ -55,10 +55,10 @@ no upstream class is unmapped. PARTIAL vs GUIDANCE_ONLY per class is the registr
 - G1: CLOSED for the 15 catalog playbooks: per-domain own-words discipline, moves and a domain validation rule now live
   in attack_class_catalog.json ("domains" map, reproducible from bench/build_catalog.py) and reach the hunter prompt via
   orchestrate.class_guidance (tests/test_attack_class_catalog.py). The shared validation block is kept as well.
-- G2: 8 of 23 playbooks have NO class-catalog entries (authz, business-logic, crypto, dependencies, financial, iac,
-  network-protocol, secrets): their hunters get questions but no per-class trace guidance, and registry classes lexically
-  matched to them (e.g. authz x8, network-protocol x1) get no prompt-level tracing. Closure: catalog entries per class,
-  own words, in the tranche order of BATCH4_GAPS.md section B.
+- G2: CLOSED: all 8 playbooks now have own-words class-catalog entries and domain blocks (authz, business-logic, crypto,
+  dependencies, financial, iac, network-protocol, secrets; 32 new class entries, 112 -> 144 total), reproducible via
+  bench/build_catalog.py, verified to reach the hunter prompt. Every one of the 23 playbooks now carries per-class trace
+  guidance. Guidance text only: no registry status moves without fixture and real-agent evidence.
 - G3: CLOSED with G1: each catalog playbook now carries a domain validation rule in addition to the shared block.
 - G4: CLOSED by B4-E: REPORT.md now separates hardening notes (no severity) from unresolved candidates; blocked, deferred
   and out-of-scope units are named with their recorded reasons; model-critic gaps were previously DISCARDED (only

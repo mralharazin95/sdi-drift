@@ -480,6 +480,150 @@
     "title": "Certificate lifecycle fallback",
     "trace": "Check revocation, expiry and rotation behavior, and what happens when checking is unavailable."
    }
+  ],
+  "authz": [
+   {
+    "title": "Object-level authorization on every access path",
+    "trace": "For each read, write, list, search, export and background job, find where the object owner or scope is checked. A check on the detail route that list and export paths skip is a bypass."
+   },
+   {
+    "title": "Function-level authorization behind routing and proxies",
+    "trace": "Check that every handler enforces its required role itself or through enforced middleware. Assume the route table, a proxy rule or a direct path can reach the handler anyway."
+   },
+   {
+    "title": "Default-allow and fail-open authorization",
+    "trace": "Find authorization decisions made inside try/except, feature flags or config defaults. Check what happens when the policy service errors, the flag is off or the role is unknown."
+   },
+   {
+    "title": "Privilege change without re-authorization",
+    "trace": "Check actions after a role, tenant or account change: are cached decisions, sessions or tokens re-evaluated, or does the old privilege keep working."
+   }
+  ],
+  "business-logic": [
+   {
+    "title": "State-transition abuse",
+    "trace": "Map the allowed state machine for the core entity. Check whether requests can skip, repeat or reorder transitions (pay before price, confirm before verify) through direct calls."
+   },
+   {
+    "title": "Transaction integrity and race windows",
+    "trace": "Find read-then-write sequences without locking or idempotency: balance checks, stock decrements, one-time tokens. Ask what two concurrent requests can both achieve."
+   },
+   {
+    "title": "Amount, currency and unit manipulation",
+    "trace": "Check where amounts, currencies, quantities and units enter. Look for sign, precision, conversion and rounding decisions made from client-supplied values."
+   },
+   {
+    "title": "Workflow step and precondition skipping",
+    "trace": "List multi-step workflows and their preconditions. Check whether later steps verify the earlier ones actually completed for THIS entity and caller."
+   }
+  ],
+  "crypto": [
+   {
+    "title": "Obsolete algorithms and parameters",
+    "trace": "List every algorithm, mode, key size and curve in use and in accepted fallback lists. Flag what is broken or deprecated by current public guidance, with the exact location."
+   },
+   {
+    "title": "Randomness quality for security values",
+    "trace": "Find where tokens, keys, nonces and salts are generated. Check the generator is the platform cryptographic one, seeded correctly, and never reused for two purposes."
+   },
+   {
+    "title": "Key storage, rotation and separation",
+    "trace": "Check where keys live (code, config, env, store), who can read them, how they rotate, and whether one key serves unrelated purposes."
+   },
+   {
+    "title": "Hand-rolled constructions and mode misuse",
+    "trace": "Look for custom protocols, ECB-style reuse, unauthenticated encryption, and IV or nonce reuse across messages under one key."
+   }
+  ],
+  "dependencies": [
+   {
+    "title": "Typosquatting and dependency confusion",
+    "trace": "Check names and sources in manifests: internal names resolvable on public registries, near-name packages, and registries ordered so an attacker-controlled package wins."
+   },
+   {
+    "title": "Pinning and integrity verification",
+    "trace": "Check every dependency is pinned and integrity-checked (lockfile hashes, signatures). Unpinned or floating references are unreviewed code changes."
+   },
+   {
+    "title": "Known-vulnerability exposure in pinned versions",
+    "trace": "Check the pinned versions against the project's vulnerability data sources. Record what is NOT covered by those sources as unexamined, never as safe."
+   },
+   {
+    "title": "Install-time and build-time script execution",
+    "trace": "Check which packages run code at install or build time and whether that code is reviewed, pinned and sandboxed like the dependency itself."
+   }
+  ],
+  "financial": [
+   {
+    "title": "Rounding, precision and currency conversion",
+    "trace": "Find every arithmetic path on money: representation (float vs integer minor units), rounding rule, and conversion order. Check who chooses the inputs to each."
+   },
+   {
+    "title": "Idempotency and double-spend",
+    "trace": "Check that charging, transfer and payout operations are idempotent per request identity. Look for retry, refresh and race paths that execute the effect twice."
+   },
+   {
+    "title": "Refund, credit and cancellation abuse",
+    "trace": "Trace refund and credit paths: can the same obligation be refunded twice, refunded after use, or credited above what was paid."
+   },
+   {
+    "title": "Ledger imbalance and silent adjustment",
+    "trace": "Check that every money movement writes balanced records and that corrections are explicit entries, never silent edits of committed records."
+   }
+  ],
+  "iac": [
+   {
+    "title": "Public exposure in declared infrastructure",
+    "trace": "Check every declared resource for public flags, open security groups and wildcard ingress. A default in the tool is a declared value once deployed."
+   },
+   {
+    "title": "Over-broad declared permissions",
+    "trace": "Check declared policies for wildcard actions, resources and principals, and for roles broader than the workload that assumes them."
+   },
+   {
+    "title": "Unencrypted or unversioned declared storage",
+    "trace": "Check declared storage for encryption, versioning and retention settings, and whether deletion protection matches the data classification."
+   },
+   {
+    "title": "Drift between declared and deployed state",
+    "trace": "Check whether the project can detect when deployed state differs from the declared configuration, and who can change deployed state out of band."
+   }
+  ],
+  "network-protocol": [
+   {
+    "title": "TLS version, verification and fallback",
+    "trace": "Check accepted protocol versions, certificate verification (including disabled checks behind flags), and downgrade paths to plaintext or weak suites."
+   },
+   {
+    "title": "Framing and length ambiguity",
+    "trace": "Find where message boundaries are parsed. Check that length fields, delimiters and encodings are validated consistently between endpoints that share a connection."
+   },
+   {
+    "title": "Parser differentials between components",
+    "trace": "Where two components parse the same stream (proxy and backend, client and server), check they agree on ambiguous constructs: duplicates, whitespace, chunking."
+   },
+   {
+    "title": "Replay and missing freshness",
+    "trace": "Check whether captured messages can be replayed: nonces, timestamps, sequence numbers and their validation windows."
+   }
+  ],
+  "secrets": [
+   {
+    "title": "Hardcoded credentials in source and history",
+    "trace": "Search source, config, tests and documentation for credential-shaped values. Check whether any found value is live and whether it was ever committed."
+   },
+   {
+    "title": "Secrets in logs, errors and telemetry",
+    "trace": "Trace secret values through logging, exception messages, traces and analytics. Check redaction happens at emission, not at the dashboard."
+   },
+   {
+    "title": "Over-broad environment and config exposure",
+    "trace": "Check which processes, containers and build steps receive which secrets, and whether any read path (debug endpoints, dumps) exposes them onward."
+   },
+   {
+    "title": "Rotation, revocation and lifetime",
+    "trace": "Check how each secret rotates and revokes, and what its maximum lifetime is. A secret that cannot be revoked quickly is a standing exposure."
+   }
   ]
  },
  "domains": {
@@ -632,6 +776,86 @@
     "Check update mechanisms for authenticity checks"
    ],
    "validation": "A supply-chain candidate must show the input, the privilege it gains, and the missing integrity check."
+  },
+  "authz": {
+   "discipline": "Authorization is per request, per object, per function: the question is never 'is the user logged in' but 'may this principal do this action on this object now'.",
+   "moves": [
+    "Enumerate access paths beyond the obvious route: list, search, batch, export, background jobs",
+    "Locate the enforcement point for each path and check it cannot be skipped",
+    "Check failure modes of the policy decision itself for default-allow",
+    "Check privilege changes invalidate cached decisions"
+   ],
+   "validation": "An authorization candidate must name the principal, the object or function, and the missing or bypassable check."
+  },
+  "business-logic": {
+   "discipline": "The specification is the attack surface: find where code lets a caller do something the business rules say is impossible, in the order it says is impossible.",
+   "moves": [
+    "Write down the intended state machine before reading code",
+    "Check every transition is enforced server-side per request",
+    "Check amounts, counts and units come from trusted state, not the request",
+    "Check concurrency: what can two simultaneous requests both achieve"
+   ],
+   "validation": "A business-logic candidate must state the broken rule, the request sequence that breaks it, and the concrete effect."
+  },
+  "crypto": {
+   "discipline": "Cryptography fails at choices and handling, not math: algorithms, parameters, randomness, keys and modes are the checklist.",
+   "moves": [
+    "Inventory every cryptographic operation and its parameters",
+    "Check randomness sources for security values",
+    "Trace key storage, access and rotation",
+    "Flag custom constructions for expert review instead of judging them silently"
+   ],
+   "validation": "A crypto candidate must name the construction, its exact location, and the specific weakness class it belongs to."
+  },
+  "dependencies": {
+   "discipline": "A dependency is unreviewed code running with your privileges: identity, pinning, integrity and known-vulnerability status are the four questions.",
+   "moves": [
+    "Check names and registries for confusion and typosquatting",
+    "Check pinning and integrity verification for every entry",
+    "Check pinned versions against vulnerability sources and name what is uncovered",
+    "Check install and build scripts run by packages"
+   ],
+   "validation": "A dependency candidate must name the package, the version, and the exposure; 'outdated' alone is a hardening note."
+  },
+  "financial": {
+   "discipline": "Money paths demand exactness: representation, rounding, idempotency and balance are checked on every operation, with adversarial inputs.",
+   "moves": [
+    "Check representation and rounding on every arithmetic path",
+    "Check charge and payout idempotency under retries and races",
+    "Check refund and credit paths against double-use",
+    "Check every movement writes balanced, non-editable records"
+   ],
+   "validation": "A financial candidate must show the operation, the input sequence, and the monetary effect with its direction."
+  },
+  "iac": {
+   "discipline": "Declared infrastructure is policy as code: review declarations with the same suspicion as runtime authorization checks.",
+   "moves": [
+    "Check exposure flags and network openings on every resource",
+    "Check declared permissions for wildcards and breadth",
+    "Check encryption, versioning and retention declarations",
+    "Check how drift from the declared state is detected"
+   ],
+   "validation": "An IaC candidate must name the resource, the declared property, and the reachable effect once deployed."
+  },
+  "network-protocol": {
+   "discipline": "Protocol security is agreement: endpoints must agree on framing, parsing, identity and freshness, and the weakest accepted option sets the bar.",
+   "moves": [
+    "Check TLS versions, verification and downgrade paths",
+    "Check framing validation on every boundary parser",
+    "Check different parsers agree on ambiguous input",
+    "Check replay protection and its windows"
+   ],
+   "validation": "A protocol candidate must show the two endpoints, the disagreement or weakness, and what a network attacker gains."
+  },
+  "secrets": {
+   "discipline": "A secret's exposure is its full lifetime: creation, storage, use, logging, rotation and revocation all count.",
+   "moves": [
+    "Search for credential-shaped values in source, config and history",
+    "Trace secrets through logs, errors and telemetry",
+    "Check which processes and steps receive which secrets",
+    "Check rotation and revocation actually work and how fast"
+   ],
+   "validation": "A secrets candidate must name the secret's location and exposure path without reproducing the secret value itself."
   }
  }
 }

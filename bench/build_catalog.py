@@ -289,6 +289,88 @@ DOMAINS = {
 }
 
 
+
+C2 = {
+"authz": [
+ ("Object-level authorization on every access path", "For each read, write, list, search, export and background job, find where the object owner or scope is checked. A check on the detail route that list and export paths skip is a bypass."),
+ ("Function-level authorization behind routing and proxies", "Check that every handler enforces its required role itself or through enforced middleware. Assume the route table, a proxy rule or a direct path can reach the handler anyway."),
+ ("Default-allow and fail-open authorization", "Find authorization decisions made inside try/except, feature flags or config defaults. Check what happens when the policy service errors, the flag is off or the role is unknown."),
+ ("Privilege change without re-authorization", "Check actions after a role, tenant or account change: are cached decisions, sessions or tokens re-evaluated, or does the old privilege keep working.")],
+"business-logic": [
+ ("State-transition abuse", "Map the allowed state machine for the core entity. Check whether requests can skip, repeat or reorder transitions (pay before price, confirm before verify) through direct calls."),
+ ("Transaction integrity and race windows", "Find read-then-write sequences without locking or idempotency: balance checks, stock decrements, one-time tokens. Ask what two concurrent requests can both achieve."),
+ ("Amount, currency and unit manipulation", "Check where amounts, currencies, quantities and units enter. Look for sign, precision, conversion and rounding decisions made from client-supplied values."),
+ ("Workflow step and precondition skipping", "List multi-step workflows and their preconditions. Check whether later steps verify the earlier ones actually completed for THIS entity and caller.")],
+"crypto": [
+ ("Obsolete algorithms and parameters", "List every algorithm, mode, key size and curve in use and in accepted fallback lists. Flag what is broken or deprecated by current public guidance, with the exact location."),
+ ("Randomness quality for security values", "Find where tokens, keys, nonces and salts are generated. Check the generator is the platform cryptographic one, seeded correctly, and never reused for two purposes."),
+ ("Key storage, rotation and separation", "Check where keys live (code, config, env, store), who can read them, how they rotate, and whether one key serves unrelated purposes."),
+ ("Hand-rolled constructions and mode misuse", "Look for custom protocols, ECB-style reuse, unauthenticated encryption, and IV or nonce reuse across messages under one key.")],
+"dependencies": [
+ ("Typosquatting and dependency confusion", "Check names and sources in manifests: internal names resolvable on public registries, near-name packages, and registries ordered so an attacker-controlled package wins."),
+ ("Pinning and integrity verification", "Check every dependency is pinned and integrity-checked (lockfile hashes, signatures). Unpinned or floating references are unreviewed code changes."),
+ ("Known-vulnerability exposure in pinned versions", "Check the pinned versions against the project's vulnerability data sources. Record what is NOT covered by those sources as unexamined, never as safe."),
+ ("Install-time and build-time script execution", "Check which packages run code at install or build time and whether that code is reviewed, pinned and sandboxed like the dependency itself.")],
+"financial": [
+ ("Rounding, precision and currency conversion", "Find every arithmetic path on money: representation (float vs integer minor units), rounding rule, and conversion order. Check who chooses the inputs to each."),
+ ("Idempotency and double-spend", "Check that charging, transfer and payout operations are idempotent per request identity. Look for retry, refresh and race paths that execute the effect twice."),
+ ("Refund, credit and cancellation abuse", "Trace refund and credit paths: can the same obligation be refunded twice, refunded after use, or credited above what was paid."),
+ ("Ledger imbalance and silent adjustment", "Check that every money movement writes balanced records and that corrections are explicit entries, never silent edits of committed records.")],
+"iac": [
+ ("Public exposure in declared infrastructure", "Check every declared resource for public flags, open security groups and wildcard ingress. A default in the tool is a declared value once deployed."),
+ ("Over-broad declared permissions", "Check declared policies for wildcard actions, resources and principals, and for roles broader than the workload that assumes them."),
+ ("Unencrypted or unversioned declared storage", "Check declared storage for encryption, versioning and retention settings, and whether deletion protection matches the data classification."),
+ ("Drift between declared and deployed state", "Check whether the project can detect when deployed state differs from the declared configuration, and who can change deployed state out of band.")],
+"network-protocol": [
+ ("TLS version, verification and fallback", "Check accepted protocol versions, certificate verification (including disabled checks behind flags), and downgrade paths to plaintext or weak suites."),
+ ("Framing and length ambiguity", "Find where message boundaries are parsed. Check that length fields, delimiters and encodings are validated consistently between endpoints that share a connection."),
+ ("Parser differentials between components", "Where two components parse the same stream (proxy and backend, client and server), check they agree on ambiguous constructs: duplicates, whitespace, chunking."),
+ ("Replay and missing freshness", "Check whether captured messages can be replayed: nonces, timestamps, sequence numbers and their validation windows.")],
+"secrets": [
+ ("Hardcoded credentials in source and history", "Search source, config, tests and documentation for credential-shaped values. Check whether any found value is live and whether it was ever committed."),
+ ("Secrets in logs, errors and telemetry", "Trace secret values through logging, exception messages, traces and analytics. Check redaction happens at emission, not at the dashboard."),
+ ("Over-broad environment and config exposure", "Check which processes, containers and build steps receive which secrets, and whether any read path (debug endpoints, dumps) exposes them onward."),
+ ("Rotation, revocation and lifetime", "Check how each secret rotates and revokes, and what its maximum lifetime is. A secret that cannot be revoked quickly is a standing exposure.")],
+}
+C.update(C2)
+
+D2 = {
+"authz": {
+ "discipline": "Authorization is per request, per object, per function: the question is never 'is the user logged in' but 'may this principal do this action on this object now'.",
+ "moves": ["Enumerate access paths beyond the obvious route: list, search, batch, export, background jobs", "Locate the enforcement point for each path and check it cannot be skipped", "Check failure modes of the policy decision itself for default-allow", "Check privilege changes invalidate cached decisions"],
+ "validation": "An authorization candidate must name the principal, the object or function, and the missing or bypassable check."},
+"business-logic": {
+ "discipline": "The specification is the attack surface: find where code lets a caller do something the business rules say is impossible, in the order it says is impossible.",
+ "moves": ["Write down the intended state machine before reading code", "Check every transition is enforced server-side per request", "Check amounts, counts and units come from trusted state, not the request", "Check concurrency: what can two simultaneous requests both achieve"],
+ "validation": "A business-logic candidate must state the broken rule, the request sequence that breaks it, and the concrete effect."},
+"crypto": {
+ "discipline": "Cryptography fails at choices and handling, not math: algorithms, parameters, randomness, keys and modes are the checklist.",
+ "moves": ["Inventory every cryptographic operation and its parameters", "Check randomness sources for security values", "Trace key storage, access and rotation", "Flag custom constructions for expert review instead of judging them silently"],
+ "validation": "A crypto candidate must name the construction, its exact location, and the specific weakness class it belongs to."},
+"dependencies": {
+ "discipline": "A dependency is unreviewed code running with your privileges: identity, pinning, integrity and known-vulnerability status are the four questions.",
+ "moves": ["Check names and registries for confusion and typosquatting", "Check pinning and integrity verification for every entry", "Check pinned versions against vulnerability sources and name what is uncovered", "Check install and build scripts run by packages"],
+ "validation": "A dependency candidate must name the package, the version, and the exposure; 'outdated' alone is a hardening note."},
+"financial": {
+ "discipline": "Money paths demand exactness: representation, rounding, idempotency and balance are checked on every operation, with adversarial inputs.",
+ "moves": ["Check representation and rounding on every arithmetic path", "Check charge and payout idempotency under retries and races", "Check refund and credit paths against double-use", "Check every movement writes balanced, non-editable records"],
+ "validation": "A financial candidate must show the operation, the input sequence, and the monetary effect with its direction."},
+"iac": {
+ "discipline": "Declared infrastructure is policy as code: review declarations with the same suspicion as runtime authorization checks.",
+ "moves": ["Check exposure flags and network openings on every resource", "Check declared permissions for wildcards and breadth", "Check encryption, versioning and retention declarations", "Check how drift from the declared state is detected"],
+ "validation": "An IaC candidate must name the resource, the declared property, and the reachable effect once deployed."},
+"network-protocol": {
+ "discipline": "Protocol security is agreement: endpoints must agree on framing, parsing, identity and freshness, and the weakest accepted option sets the bar.",
+ "moves": ["Check TLS versions, verification and downgrade paths", "Check framing validation on every boundary parser", "Check different parsers agree on ambiguous input", "Check replay protection and its windows"],
+ "validation": "A protocol candidate must show the two endpoints, the disagreement or weakness, and what a network attacker gains."},
+"secrets": {
+ "discipline": "A secret's exposure is its full lifetime: creation, storage, use, logging, rotation and revocation all count.",
+ "moves": ["Search for credential-shaped values in source, config and history", "Trace secrets through logs, errors and telemetry", "Check which processes and steps receive which secrets", "Check rotation and revocation actually work and how fast"],
+ "validation": "A secrets candidate must name the secret's location and exposure path without reproducing the secret value itself."},
+}
+DOMAINS.update(D2)
+
+
 def build():
     out = {"schema": "sdi-attack-class-catalog/1", "note": "Original guidance written for SDI-Drift. Parity status is in docs/remediation/parity/. Not a copy of any other tool.",
            "validation_rules": GUIDE, "classes": {k: [{"title": t, "trace": g} for t, g in v] for k, v in C.items()}, "domains": DOMAINS}
