@@ -391,8 +391,10 @@ def hunter_prompt(playbook: Dict, arch: Dict, units: List[Dict]) -> str:
             _fence("units", json.dumps([{k: u[k] for k in ("id", "subsystem", "entry_point", "trust_boundary", "attack_class")} for u in units])) +
             "\nSignals found in the repo (hints only): " + ", ".join(sorted(arch.get("signals", {}))[:40]) + "\n" +
             _contract('{"candidates":[{"file":"rel/path","line":1,"cwe":"CWE-79","severity":"HIGH","rule_id":"short-id","title":"...","message":"...","kind":"vulnerability|hardening",'
-                      '"affected_component":"","root_cause":"","lower_trust_principal":"","security_boundary":"","affected_resource":"","source_trace":"","preconditions":"","existing_mitigations":"","demonstrated_impact":"","validation_limitations":""}],'
-                      '"coverage":[{"unit_id":"...","status":"covered|candidate|blocked|deferred","reviewed_paths":["rel/path"],"verification_method":"...","evidence":["..."],"limitations":"..."}]}'))
+                      '"affected_component":"","root_cause":"","lower_trust_principal":"","security_boundary":"","affected_resource":"","source_trace":"","preconditions":"","existing_mitigations":"","demonstrated_impact":"","validation_limitations":"",'
+                      '"reproduction_evidence":"steps, payload or trace showing the impact, or an explicit statement why none exists yet"}],'
+                      '"coverage":[{"unit_id":"...","status":"covered|candidate|blocked|deferred","reviewed_paths":["rel/path"],"verification_method":"...","evidence":["..."],"limitations":"..."}]}') +
+            "\nThe orchestrator records the source revision and your reviewer identity itself; do not claim either.")
 
 
 def validator_prompt(c: Dict) -> str:
@@ -636,6 +638,7 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
                     u["status"], u["limitations"] = "blocked", "hunter invocation failed or returned output outside the contract"
                 return True
             for c in (doc.get("candidates", []) if isinstance(doc, dict) else []):
+                c["source_revision"] = git_head(repo) or tree_hash(repo) or "unknown"   # orchestrator-stamped; an agent-supplied value is never trusted
                 why = check_candidate(c, repo) or missing_required(c)
                 if why:
                     res.dropped.append({"playbook": p["id"], "reasons": why})
@@ -890,11 +893,13 @@ def needs_validation_markdown(res: RunResult) -> str:
 
 def _emit_form(c: Dict) -> Dict:
     """Candidate in the shape emit_findings.py reads. Verdict is never `confirmed` here."""
-    ev = {k: c.get(k, "") for k in ("affected_component", "root_cause", "source_trace", "preconditions", "existing_mitigations", "demonstrated_impact", "validation_limitations")}
+    ev = {k: c.get(k, "") for k in ("affected_component", "root_cause", "source_trace", "preconditions", "existing_mitigations", "demonstrated_impact", "validation_limitations",
+                                    "reproduction_evidence", "source_revision", "lower_trust_principal", "security_boundary", "affected_resource")}
     ev["validator_supported"] = bool(c.get("validator_supported"))
     ev["final_verification"] = c.get("final_verification", "not_run")
     return {"file": c["file"], "line": c["line"], "cwe": c["cwe"], "severity": str(c["severity"]).upper(), "rule_id": c["rule_id"], "title": c["title"],
             "message": c.get("message", ""), "evidence": ev, "kind": c.get("kind", "vulnerability"), "discovered_by": c["discovered_by"].get("id", ""),
+            "validator": (c.get("validator") or {}).get("id", ""), "validator_invocation_id": c.get("validator_invocation_id", ""),
             "verifier": c["verifier"]}
 
 

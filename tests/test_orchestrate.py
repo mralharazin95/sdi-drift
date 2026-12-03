@@ -20,7 +20,8 @@ def make_repo():
 
 
 GOOD = {"file": "app.py", "line": 5, "cwe": "CWE-639", "severity": "high", "rule_id": "idor", "title": "No ownership check", "message": "m",
-        "affected_component": "o()", "lower_trust_principal": "any logged-in user", "security_boundary": "tenant isolation", "affected_resource": "orders", "root_cause": "no owner compare", "source_trace": "route->db.get", "preconditions": "login", "existing_mitigations": "none", "demonstrated_impact": "read other orders", "validation_limitations": "not run"}
+        "affected_component": "o()", "lower_trust_principal": "any logged-in user", "security_boundary": "tenant isolation", "affected_resource": "orders", "root_cause": "no owner compare", "source_trace": "route->db.get", "preconditions": "login", "existing_mitigations": "none", "demonstrated_impact": "read other orders", "validation_limitations": "not run",
+        "reproduction_evidence": "none yet: not executed; steps: GET /orders/<other-id> with a second account", "source_revision": "stamped-by-orchestrator"}
 
 
 def responder(hunt=None, validate=None, critic=None, final=None, log=None, any_hunter=False):

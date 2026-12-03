@@ -2915,7 +2915,7 @@
    "name": "Adversarial candidate validation",
    "upstream_reference": "VALIDATION-AND-REPORTING.md Phase 3",
    "required_behavior": "Independent validator tries to refute each candidate",
-   "current_implementation": "orchestrate validator role; rejection needs a reason; 'confirmed' claims ignored",
+   "current_implementation": "orchestrate validator role; rejection needs a reason; 'confirmed' claims ignored; rich evidence record enforced at intake (root cause, component, boundary, lower-trust principal, resource, source-to-sink trace, preconditions, mitigations, impact, reproduction evidence, validation limitations, orchestrator-stamped source revision, reviewer provenance)",
    "status": "IMPLEMENTED_UNIT_TESTED",
    "priority": "P1",
    "dependencies": [
@@ -2923,7 +2923,8 @@
    ],
    "acceptance_criteria": "Real-agent run measuring false-positive removal",
    "automated_test_evidence": [
-    "tests/test_orchestrate.py"
+    "tests/test_orchestrate.py",
+    "tests/test_rich_evidence.py"
    ],
    "real_agent_validation": "NOT_RUN",
    "limitations": "Validator may share adapter and model with the hunter (recorded in metadata)"

@@ -295,7 +295,9 @@ def critic(ledger: Dict, arch: Dict) -> Dict:
 # ---------------------------------------------------------------- candidates
 
 CANDIDATE_REQUIRED = ("affected_component", "root_cause", "lower_trust_principal", "security_boundary", "affected_resource", "source_trace",
-                      "preconditions", "existing_mitigations", "demonstrated_impact", "validation_limitations")
+                      "preconditions", "existing_mitigations", "demonstrated_impact", "validation_limitations", "reproduction_evidence", "source_revision")
+# reproduction_evidence: how the impact was or would be reproduced (steps, payload, trace), or an explicit statement why none exists yet.
+# source_revision: the revision the finding was seen at; stamped by the orchestrator from its own data (git head or tree hash), never trusted from an agent.
 
 
 def validate_candidate(c: Dict, strict: bool = True) -> List[str]:
