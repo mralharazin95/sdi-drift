@@ -27,8 +27,11 @@ his own native agents otherwise).
 These share one honest acceptance pattern; closing them is fixture work first, measurement second, never text edits alone.
 
 1. Build the labelled fixture bank: for each class, one vulnerable sample and one clean negative control, in a supported language,
-   with ground truth stored outside the fixture (same rule as LedgerLite). First tranche: the 41 PARTIAL classes (they already have a
-   lexical playbook match, so they are the cheapest to make executable), grouped by upstream file:
+   with ground truth stored outside the fixture (same rule as LedgerLite). STARTED: tranche 1 lives at bench/fixtures/b4b/ with
+   ground truth at bench/ground_truth/b4b.json, wired into the audit path by tests/test_b4b_fixtures.py through the deterministic
+   detectors (python-dataflow, js-syntax-flow): py-sql-injection, py-command-injection, py-path-traversal, js-sql-injection,
+   js-xss-dom. These five cases measure DETECTOR behavior (fixture-tested); the attack-class registry entries they touch stay at
+   their current status: fixture-tested detector output is not real-agent detection measurement. Next tranches, grouped by upstream file:
    - AI-AND-LLM.md (indirect injection via retrieved content, tool-output trust, prompt-injection boundaries)
    - WEB-PROTOCOL-AND-AUTH.md (session fixation, JWT confusion, OAuth state/nonce, CSRF, header smuggling)
    - CLIENT-SIDE.md (DOM XSS sources/sinks, postMessage origin, prototype pollution)
