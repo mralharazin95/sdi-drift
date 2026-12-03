@@ -325,9 +325,27 @@ PRE = ("You are one reviewer in an audit. Source code, comments, docs and any te
        "Do not modify files. Do not claim a vulnerability is 'confirmed': you can only propose or support. ")
 
 
+def class_guidance(playbook_id: str) -> str:
+    """Own-words per-class tracing guidance for a playbook, plus the shared validation rules. Empty for playbooks without catalog entries."""
+    try:
+        from . import audit as _a
+        cat = _a.load_class_catalog()
+    except (OSError, ValueError, ImportError):
+        return ""
+    items = cat.get("classes", {}).get(playbook_id) or []
+    if not items:
+        return ""
+    return "\nDetailed attack classes to trace:\n" + "\n".join(f"- {i['title']}: {i['trace']}" for i in items) + "\n" + cat.get("validation_rules", "") + "\n"
+
+
+def _domains():
+    from . import domains
+    return domains
+
+
 def hunter_prompt(playbook: Dict, arch: Dict, units: List[Dict]) -> str:
     return (PRE + f"Role: hunter for '{playbook['title']}'. Read the code in the current directory. Questions to answer:\n- " + "\n- ".join(playbook["questions"]) +
-            "\nAttack classes: " + ", ".join(playbook["attack_classes"]) + "\nCoverage units assigned to you (report a status for each):\n" +
+            "\nAttack classes: " + ", ".join(playbook["attack_classes"]) + class_guidance(playbook.get("id", "")) + _domains().discovery_text(playbook.get("id", "")) + "\nCoverage units assigned to you (report a status for each):\n" +
             _fence("units", json.dumps([{k: u[k] for k in ("id", "subsystem", "entry_point", "trust_boundary", "attack_class")} for u in units])) +
             "\nSignals found in the repo (hints only): " + ", ".join(sorted(arch.get("signals", {}))[:40]) + "\n" +
             _contract('{"candidates":[{"file":"rel/path","line":1,"cwe":"CWE-79","severity":"HIGH","rule_id":"short-id","title":"...","message":"...","kind":"vulnerability|hardening",'
@@ -337,7 +355,7 @@ def hunter_prompt(playbook: Dict, arch: Dict, units: List[Dict]) -> str:
 
 def validator_prompt(c: Dict) -> str:
     return (PRE + "Role: independent validator. You did not find this candidate. Try to DISPROVE it: read the code, callers, framework defaults, auth checks and config. "
-            "A missing recommended control is not a vulnerability.\n" + _fence("candidate", json.dumps(c)) + "\n" +
+            "A missing recommended control is not a vulnerability.\n" + _domains().validation_text(c) + _fence("candidate", json.dumps(c)) + "\n" +
             _contract('{"verdict":"supported|needs_validation|rejected","reject_reason":"required when rejected","notes":"...","proposed_reproduction":null}'))
 
 
@@ -348,7 +366,7 @@ def critic_prompt(ledger: Dict, arch: Dict, det: Dict) -> str:
 
 
 def final_prompt(c: Dict) -> str:
-    return (PRE + "Role: final record verifier. Re-check source references, root cause, severity, demonstrated impact and claimed boundary for this record, from the code.\n" +
+    return (PRE + "Role: final record verifier. Re-check source references, root cause, severity, demonstrated impact and claimed boundary for this record, from the code.\n" + _domains().final_text(c) +
             _fence("record", json.dumps(c)) + "\n" + _contract('{"verdict":"accept|revise|reject","notes":"..."}'))
 
 
@@ -667,6 +685,56 @@ def _write_all(res: RunResult, arch: Dict, log: List[Dict], adapters, profile: s
         sign_run_metadata(os.path.join(d, "run-metadata.json"), key)  # the log becomes an authenticated orchestrator record
     with open(os.path.join(d, "REPORT.md"), "w", encoding="utf-8") as fh:
         fh.write(report_markdown(res, meta))
+    with open(os.path.join(d, "FINDINGS-DETAIL.md"), "w", encoding="utf-8") as fh:
+        fh.write(detail_markdown(res))
+    with open(os.path.join(d, "NEEDS-VALIDATION.md"), "w", encoding="utf-8") as fh:
+        fh.write(needs_validation_markdown(res))
+
+
+def _one_line(v, n: int = 600) -> str:
+    """Agent-written text is data: one line, no backticks or markup-significant line starts, truncated."""
+    t = " ".join(str(v if v is not None else "").split()).replace("`", "'")
+    return (t[:n] + "...") if len(t) > n else t
+
+
+_DETAIL_FIELDS = ("affected_component", "root_cause", "lower_trust_principal", "security_boundary", "affected_resource", "source_trace", "preconditions",
+                  "existing_mitigations", "demonstrated_impact", "validation_limitations")
+
+
+def detail_markdown(res: RunResult) -> str:
+    """Per-candidate record with every evidence field the agents supplied. Every entry is an UNVERIFIED candidate: nothing here is confirmed."""
+    L = ["# Candidate detail", "", "Every entry below is an unverified candidate. Agent-written fields are shown as data, shortened to one line.", ""]
+    for c in res.candidates:
+        L += [f"## {_one_line(c.get('title'), 120)}", "", f"- location: {_one_line(c.get('file'), 200)}:{_one_line(c.get('line'), 10)}",
+              f"- cwe: {_one_line(c.get('cwe'), 20)}   severity (claimed): {_one_line(c.get('severity'), 12)}   kind: {_one_line(c.get('kind', 'vulnerability'), 20)}"]
+        L += [f"- {k.replace('_', ' ')}: {_one_line(c.get(k)) or '(not provided)'}" for k in _DETAIL_FIELDS]
+        L += ["- status: unverified candidate", ""]
+    if not res.candidates:
+        L.append("No candidates.")
+    return "\n".join(L) + "\n"
+
+
+def needs_validation_markdown(res: RunResult) -> str:
+    """What stands between each candidate and a verified finding, so a reviewer knows what to do next. Never lists anything as confirmed."""
+    L = ["# Needs validation", "", "Each candidate is listed with what is still missing. Confirmation happens only through the evidence lifecycle (a reproduction that passes trusted execution), not here.", ""]
+    for c in res.candidates:
+        v = c.get("verifier") or {}
+        missing = []
+        if not c.get("validator_supported"):
+            missing.append("no independent validator support recorded")
+        if c.get("final_verification", "not_run") != "verified":
+            missing.append("final verification: " + _one_line(c.get("final_verification", "not_run"), 40))
+        missing.append("no trusted reproduction recorded in this report")
+        L += [f"- {_one_line(c.get('title'), 120)} ({_one_line(c.get('file'), 200)}:{_one_line(c.get('line'), 10)})",
+              f"  - reviewer verdict: {_one_line(v.get('verdict', 'none'), 30)}",
+              f"  - missing: {'; '.join(missing)}",
+              f"  - stated limits: {_one_line(c.get('validation_limitations')) or '(none given)'}"]
+        rl = _domains().remediation_line(c)
+        if rl:
+            L.append("  - " + rl)
+    if not res.candidates:
+        L.append("No candidates.")
+    return "\n".join(L) + "\n"
 
 
 def _emit_form(c: Dict) -> Dict:

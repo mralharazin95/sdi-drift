@@ -1,0 +1,485 @@
+{
+ "schema": "sdi-attack-class-catalog/1",
+ "note": "Original guidance written for SDI-Drift. Parity status is in docs/remediation/parity/. Not a copy of any other tool.",
+ "validation_rules": "Validation rules for every candidate from these classes: name the lower-trust principal and the boundary crossed; trace a source-grounded path from an attacker-controlled input to the effect; record existing mitigations and why they fail; state preconditions; say what you could not check. A suspicious pattern with no reachable path is a hardening note, not a vulnerability. Never call a candidate confirmed.",
+ "classes": {
+  "llm-app": [
+   {
+    "title": "Persistent memory poisoning",
+    "trace": "Find every write path into long-lived memory or summaries. Ask who controls the written text, whether it is scoped to one user, and whether a later session reads it as instruction rather than data."
+   },
+   {
+    "title": "Prompt role and provenance confusion",
+    "trace": "Look at how prompts are assembled. Check whether untrusted text can pass as a system, assistant or tool message through string joins, caller-set role fields or lossy serialization."
+   },
+   {
+    "title": "Sensitive context extraction",
+    "trace": "List what secrets, other users' data and hidden instructions sit in the model context. Check whether any output channel (reply, log, tool argument, link) can carry them to a lower-trust reader."
+   }
+  ],
+  "agent-tools": [
+   {
+    "title": "Tool-argument injection into a downstream sink",
+    "trace": "Follow model-chosen tool arguments into shells, queries, file paths, URLs and templates. The model output is attacker-influenced input: check encoding and allow-lists at the sink."
+   },
+   {
+    "title": "Tool-schema and dispatcher disagreement",
+    "trace": "Compare what the schema declares with what the dispatcher accepts (extra fields, type coercion, aliases, defaults). A check done on one shape and an action done on another is a bypass."
+   },
+   {
+    "title": "Sub-agent and MCP trust inheritance",
+    "trace": "Check what authority a sub-agent or connected server receives from its parent, and whether content it returns is treated as trusted instructions."
+   },
+   {
+    "title": "MCP server and tool identity confusion",
+    "trace": "Check how tools are named and resolved across servers. Look for name collisions, late rebinding, and descriptions that change after approval."
+   }
+  ],
+  "client-side": [
+   {
+    "title": "Prototype pollution and gadget chain",
+    "trace": "Find recursive merges and path-based setters on attacker keys (__proto__, constructor). Then find code that reads an unset property and trusts it (a gadget)."
+   },
+   {
+    "title": "Credentialed CORS trust",
+    "trace": "Check how allowed origins are decided when credentials are allowed: reflected origin, suffix or regex matches, null origin."
+   },
+   {
+    "title": "Service-worker registration and scope takeover",
+    "trace": "Check who can serve or influence the worker script and its scope, and what the worker caches or proxies for other paths."
+   },
+   {
+    "title": "Browser-storage disclosure and stale authorization",
+    "trace": "Check what tokens and personal data are kept in web storage, how long, and whether logout or a role change clears them."
+   },
+   {
+    "title": "Cross-context storage and broadcast confusion",
+    "trace": "Check messages and storage events shared across tabs, frames or workers: sender checks, and whether a lower-trust context can steer a higher-trust one."
+   },
+   {
+    "title": "XS-Leaks and cross-origin state oracles",
+    "trace": "Look for responses whose timing, size, status, redirects or cache state differ by secret user state and can be observed from another origin."
+   },
+   {
+    "title": "Window and opener state disclosure",
+    "trace": "Check window.open and link targets for opener access, named windows and referrer leakage of sensitive URLs."
+   },
+   {
+    "title": "Clickjacking",
+    "trace": "Check framing controls on pages with sensitive one-click actions, and whether the controls can be bypassed by an alternate route."
+   }
+  ],
+  "cloud-iam": [
+   {
+    "title": "Cross-account or cross-tenant role confusion",
+    "trace": "Check trust policies and role assumption for missing external-identity conditions, wildcard principals and caller-chosen role names."
+   },
+   {
+    "title": "Application authorization delegated to cloud metadata",
+    "trace": "Check whether access decisions depend on tags, labels or metadata that a lower-privilege principal can change."
+   },
+   {
+    "title": "Unexpected service or management-plane reachability",
+    "trace": "List what listens on which network, and whether admin, debug or metadata endpoints are reachable from untrusted paths."
+   },
+   {
+    "title": "Trusted-proxy and mesh identity bypass",
+    "trace": "Check which headers identify the caller behind a proxy or mesh, and whether a direct path to the workload skips the proxy."
+   },
+   {
+    "title": "Credential renewal and outage fallback",
+    "trace": "Check what happens when credential refresh or a policy service fails: stale tokens kept, or access granted by default."
+   },
+   {
+    "title": "Object and signed-URL policy confusion",
+    "trace": "Check how bucket policies, ACLs and signed URLs combine. Look for overbroad prefixes, long expiry and signing for caller-chosen keys."
+   },
+   {
+    "title": "Edge/runtime boundary mismatch",
+    "trace": "Check checks made at the edge against what the origin trusts. Look for paths that reach the origin directly and for differing parsing."
+   }
+  ],
+  "containers-k8s": [
+   {
+    "title": "Host or control-plane capability exposure",
+    "trace": "Check privileged mode, host mounts, host namespaces, added capabilities and mounted service-account tokens."
+   },
+   {
+    "title": "Admission and policy path inconsistency",
+    "trace": "Check that policy applies to every creation path (controllers, jobs, patches, subresources), not only the common one."
+   },
+   {
+    "title": "Secret exposure across workload boundaries",
+    "trace": "Check where secrets are mounted, passed as environment variables or logged, and which other workloads or users can read them."
+   }
+  ],
+  "multi-tenant": [
+   {
+    "title": "Missing tenant or owner enforcement",
+    "trace": "For each data access, find where the tenant or owner is enforced. Check list, search, batch, export and background paths, not just the main read."
+   },
+   {
+    "title": "Policy and query disagreement",
+    "trace": "Compare the authorization decision with the query that runs. Look for a check on one identifier and a read of another."
+   },
+   {
+    "title": "Blob and signed-reference overreach",
+    "trace": "Check that file and object references bind to the owner and cannot be guessed, reused or widened."
+   },
+   {
+    "title": "Analytics, logs, traces, and diagnostics as alternate readers",
+    "trace": "Check whether side systems hold copies of tenant data with weaker access control."
+   },
+   {
+    "title": "Enumeration and aggregate oracles",
+    "trace": "Check counts, sort order, error differences and timing that reveal other tenants' existence or data."
+   },
+   {
+    "title": "Stale authorization and derived copy use",
+    "trace": "Check caches, indexes and replicas that keep serving data after a permission change."
+   }
+  ],
+  "data-lifecycle": [
+   {
+    "title": "Import and restore authority expansion",
+    "trace": "Check what an import or restore can set (owner, role, tenant, ids) and whether it is checked as strictly as normal writes."
+   },
+   {
+    "title": "Migration default and ownership confusion",
+    "trace": "Check that migrations give old rows an owner and permission, and do not default to public or to a shared tenant."
+   },
+   {
+    "title": "Backup and replication boundary drift",
+    "trace": "Check who can read backups and replicas and whether they keep data that was deleted or restricted."
+   },
+   {
+    "title": "Soft-delete and tombstone bypass",
+    "trace": "Check that every read path honors deletion markers, including search, export and direct id access."
+   },
+   {
+    "title": "Restore reintroduces invalid state",
+    "trace": "Check whether a restore can bring back revoked access, deleted data or expired credentials."
+   }
+  ],
+  "desktop-mobile": [
+   {
+    "title": "App and account handoff confusion",
+    "trace": "Check how links and callbacks hand a session or code to the app, and whether another app or account can intercept or substitute it."
+   },
+   {
+    "title": "File-open and intent authority confusion",
+    "trace": "Check what files and intents the app accepts from other apps, and what authority their contents or paths receive."
+   },
+   {
+    "title": "Navigation-origin to bridge confusion",
+    "trace": "Check whether the origin that triggers a native bridge call is verified at call time, including after redirects and frames."
+   },
+   {
+    "title": "Over-broad native bridge capabilities",
+    "trace": "List bridge methods and their power. Check for generic file, command or network primitives exposed to page content."
+   },
+   {
+    "title": "Webview file and universal access",
+    "trace": "Check webview settings that allow file or cross-origin access, and what content can be loaded into such a view."
+   },
+   {
+    "title": "IPC peer-authentication gaps",
+    "trace": "Check how a local service verifies who connected (credentials, signature, path), not only that a message is well formed."
+   },
+   {
+    "title": "Claimed principal versus channel identity",
+    "trace": "Check whether a user or process identity in a message body is trusted over the identity of the channel."
+   },
+   {
+    "title": "Exported service, activity, receiver, or provider overreach",
+    "trace": "List exported components, their permissions and what an unprivileged caller can make them do."
+   },
+   {
+    "title": "IPC lifecycle and correlation confusion",
+    "trace": "Check request and reply matching, reused connections, and handle or identifier reuse across different callers."
+   },
+   {
+    "title": "Install, update, and repair path trust",
+    "trace": "Check where installers and updaters read and write, who can change those locations, and how payloads are verified."
+   },
+   {
+    "title": "Local file ownership and TOCTOU",
+    "trace": "Check files in shared or user-writable places: ownership, permissions, symlink and race handling between check and use."
+   },
+   {
+    "title": "Credential-store and local-secret boundary mismatch",
+    "trace": "Check where secrets are kept and which local principals or other apps can read them."
+   },
+   {
+    "title": "Account switch, logout, and device restore leakage",
+    "trace": "Check that caches, tokens and data are cleared or rebound on logout, account switch and restore to a new device."
+   },
+   {
+    "title": "Pending-action and user-presence confusion",
+    "trace": "Check approvals and pending actions for binding to the exact action, the user and the time, and for replay after the user left."
+   }
+  ],
+  "memory-safety": [
+   {
+    "title": "Out-of-bounds read or write",
+    "trace": "Follow each length, index and offset from its source to the buffer use. Check every copy for the destination size and for off-by-one."
+   },
+   {
+    "title": "Integer overflow, underflow, truncation, and signedness",
+    "trace": "Check arithmetic on sizes and counts before allocation or bounds checks. Look for narrowing casts and signed values used as sizes."
+   },
+   {
+    "title": "Uninitialized or partially initialized data",
+    "trace": "Check structures that are copied out or reused without full initialization, including padding and error paths."
+   },
+   {
+    "title": "Reference-count and ownership races",
+    "trace": "Check who owns each object on every path, including error paths, and whether counts change safely under concurrency."
+   },
+   {
+    "title": "Shared-state races and TOCTOU",
+    "trace": "Check data read twice or checked then used while another thread or process can change it."
+   },
+   {
+    "title": "Lock-order, deadlock, and starvation",
+    "trace": "Check lock acquisition order, locks held across callbacks or blocking calls, and ways an attacker can hold a lock."
+   },
+   {
+    "title": "Layout, alignment, and enum disagreement",
+    "trace": "Check that both sides of a boundary agree on struct layout, alignment, enum width and value ranges."
+   },
+   {
+    "title": "Unwind, exception, and thread-affinity violations",
+    "trace": "Check exceptions across foreign frames, cleanup on unwind, and objects used from the wrong thread."
+   },
+   {
+    "title": "Library, plugin, and executable search-order trust",
+    "trace": "Check how libraries and helpers are located and whether a lower-privilege user controls a directory in the search path."
+   },
+   {
+    "title": "Malformed binary metadata and relocation handling",
+    "trace": "Check parsers of headers, tables and relocations for unchecked offsets and sizes."
+   },
+   {
+    "title": "JIT and generated-code consistency",
+    "trace": "Check assumptions made during generation against runtime changes, and writable plus executable memory windows."
+   },
+   {
+    "title": "Unload, reload, and teardown safety",
+    "trace": "Check that callbacks, threads and pointers into a module are gone before it is unloaded or reset."
+   },
+   {
+    "title": "User-copy bounds and repeated reads",
+    "trace": "In privileged code that reads user memory, check bounds on each copy and that values are read once and then validated."
+   },
+   {
+    "title": "Privileged object lifecycle and dispatch consistency",
+    "trace": "Check handle and object lifetime in privileged interfaces and that every dispatch path applies the same checks."
+   }
+  ],
+  "rpc-messaging": [
+   {
+    "title": "Union, enum, and default confusion",
+    "trace": "Check how unknown enum values, unset union members and defaults are handled, and whether a default grants more than intended."
+   },
+   {
+    "title": "Envelope and payload identity mismatch",
+    "trace": "Check that the sender or resource named in the envelope equals the one in the payload and the authenticated peer."
+   },
+   {
+    "title": "Peer identity to application-principal confusion",
+    "trace": "Check how a transport identity maps to an application user or role, and whether a peer can speak for another principal."
+   },
+   {
+    "title": "Per-item and streaming authorization gaps",
+    "trace": "Check that every item of a batch or stream is authorized, not only the first message."
+   },
+   {
+    "title": "Callback and reply-correlation confusion",
+    "trace": "Check that replies and callbacks are bound to the original request and caller and cannot be redirected or spoofed."
+   },
+   {
+    "title": "Topic, routing-key, and subscription scope gaps",
+    "trace": "Check who may publish or subscribe to which topics, and wildcard or caller-chosen routing keys."
+   },
+   {
+    "title": "Dead-letter, retry, and diagnostic disclosure",
+    "trace": "Check what retry queues, dead-letter stores and error replies expose, and who can read them."
+   },
+   {
+    "title": "Untrusted producer treated as control plane",
+    "trace": "Check whether messages from low-trust producers can change configuration, schemas, routing or other consumers' behavior."
+   },
+   {
+    "title": "Duplicate delivery and idempotency gaps",
+    "trace": "Check that handlers tolerate redelivery and that money or state changes carry an idempotency key."
+   },
+   {
+    "title": "Out-of-order and stale message acceptance",
+    "trace": "Check sequence, version and timestamp handling, and whether an old message can overwrite newer state."
+   },
+   {
+    "title": "Acknowledgment/commit ordering defects",
+    "trace": "Check whether work is acknowledged before it is durable, or committed before it is checked."
+   },
+   {
+    "title": "Partial multi-consumer transitions",
+    "trace": "Check state changes that need several consumers to agree, and what happens when only some apply."
+   }
+  ],
+  "availability": [
+   {
+    "title": "Superlinear parsing, matching, or evaluation",
+    "trace": "Look for regexes, parsers and evaluators with worst-case growth on attacker input. Check input size and depth limits."
+   },
+   {
+    "title": "Decompression and representation amplification",
+    "trace": "Check decompression, expansion and re-encoding for ratio and output limits, including nested formats."
+   },
+   {
+    "title": "Database and downstream query amplification",
+    "trace": "Check whether one request can trigger many queries or calls, unbounded fan-out or expensive filters."
+   },
+   {
+    "title": "Unbounded buffering and cardinality",
+    "trace": "Check queues, buffers, caches and label or key sets that grow with attacker-chosen values."
+   },
+   {
+    "title": "File descriptor, handle, and temporary-resource leaks",
+    "trace": "Check cleanup on every error and abort path for handles, temp files, sessions and sockets."
+   },
+   {
+    "title": "Detached work after cancellation",
+    "trace": "Check that cancelling or disconnecting stops the work and releases its resources."
+   },
+   {
+    "title": "Pre-authentication work imbalance",
+    "trace": "Check how much work an unauthenticated caller can cause compared with its cost to the caller."
+   },
+   {
+    "title": "Quota-accounting scope and reset gaps",
+    "trace": "Check what quotas count, per whom, and whether they can be bypassed by identity changes, retries or reset timing."
+   },
+   {
+    "title": "Worker, pool, and priority starvation",
+    "trace": "Check shared pools and priority classes for a way one tenant or request type blocks others."
+   },
+   {
+    "title": "Reachable fatal error or deadlock",
+    "trace": "Check input-reachable panics, assertions, unhandled exceptions and lock cycles that stop the process."
+   },
+   {
+    "title": "Retry storm and fail-open amplification",
+    "trace": "Check retry limits, backoff and jitter, and what a dependency failure does to load and to access control."
+   },
+   {
+    "title": "Poison-record and head-of-line blocking",
+    "trace": "Check that one bad record or slow item cannot stall a queue or batch forever."
+   },
+   {
+    "title": "Unsafe recovery and capacity rollback",
+    "trace": "Check that recovery paths keep limits and checks, and do not hand back capacity or state that was never freed or valid."
+   }
+  ],
+  "supply-chain": [
+   {
+    "title": "Generated-source and codegen provenance gaps",
+    "trace": "Check where generated code and inputs come from, whether they are reproducible, and whether generators fetch unpinned content."
+   },
+   {
+    "title": "Build-context inclusion",
+    "trace": "Check what the build context contains (secrets, git history, local files) and what ends up in artifacts or images."
+   },
+   {
+    "title": "Workflow command and expression confusion",
+    "trace": "In CI definitions, check untrusted text (titles, branch names, inputs) used in commands or expressions."
+   },
+   {
+    "title": "Cache, artifact, and workspace trust mixing",
+    "trace": "Check that caches and artifacts written by low-trust jobs are not consumed by high-trust jobs."
+   },
+   {
+    "title": "Automation identity overreach",
+    "trace": "Check token permissions and credentials given to automation against what each job needs, and which triggers can use them."
+   },
+   {
+    "title": "Build-to-promotion substitution",
+    "trace": "Check that what is promoted or released is the artifact that was built and tested, bound by digest."
+   },
+   {
+    "title": "Release authorization and signing-policy gaps",
+    "trace": "Check who can publish and sign, how keys are protected, and whether policy is enforced or only advisory."
+   },
+   {
+    "title": "Update metadata and rollback confusion",
+    "trace": "Check update metadata for freshness, signature scope and downgrade protection."
+   }
+  ],
+  "authn-session": [
+   {
+    "title": "Request framing and desynchronization",
+    "trace": "Check how proxies and the app agree on request boundaries: length versus chunked, duplicate headers, and connection reuse."
+   },
+   {
+    "title": "Cookie scope and transport",
+    "trace": "Check cookie domain, path, Secure, HttpOnly and SameSite settings and which subdomains can set or read session cookies."
+   },
+   {
+    "title": "OAuth/OIDC request and callback binding",
+    "trace": "Check state, nonce and PKCE binding, redirect URI matching and code and token reuse."
+   },
+   {
+    "title": "SAML signed-object and assertion binding",
+    "trace": "Check which part of the message is signed, how the signature is tied to the assertion that is used, audience, and replay."
+   },
+   {
+    "title": "MFA enrollment and assurance downgrade",
+    "trace": "Check enrollment and reset paths and whether a weaker factor or a session without MFA can reach protected actions."
+   },
+   {
+    "title": "Step-up binding and bypass",
+    "trace": "Check that step-up proof is bound to the user, session and action, and that every sensitive path requires it."
+   },
+   {
+    "title": "WebAuthn and passkey verification",
+    "trace": "Check challenge freshness, origin and relying-party checks, credential binding to the account, and counter and recovery handling."
+   },
+   {
+    "title": "Account linking and identity collision",
+    "trace": "Check how external identities map to accounts, unverified email matching, and linking without proof of control."
+   }
+  ],
+  "web-app": [
+   {
+    "title": "Web cache poisoning through unkeyed input",
+    "trace": "Check which inputs affect a cached response but are not part of the cache key (headers, host, parameters)."
+   },
+   {
+    "title": "Cache deception and private-response caching",
+    "trace": "Check that private responses carry no-store or equivalent, and that path tricks cannot make them cacheable."
+   },
+   {
+    "title": "Response-header injection",
+    "trace": "Check user input placed into headers, redirects or cookies for line-break and encoding handling."
+   }
+  ],
+  "api": [
+   {
+    "title": "API-key scope and resource binding",
+    "trace": "Check that a key is limited to specific resources and actions and that the resource id in the request is checked against the key."
+   },
+   {
+    "title": "API-key exposure and unsafe transport",
+    "trace": "Check where keys are placed (URLs, logs, client code, error pages) and whether they travel only over protected channels."
+   },
+   {
+    "title": "mTLS peer and application-identity confusion",
+    "trace": "Check how a certificate identity maps to an application principal, and whether other parts of the certificate can be chosen by the caller."
+   },
+   {
+    "title": "Certificate lifecycle fallback",
+    "trace": "Check revocation, expiry and rotation behavior, and what happens when checking is unavailable."
+   }
+  ]
+ }
+}

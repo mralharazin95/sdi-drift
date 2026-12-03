@@ -142,6 +142,13 @@ def load_playbooks() -> List[Dict]:
         return json.load(fh)["playbooks"]
 
 
+def load_class_catalog() -> Dict:
+    """Own-words tracing guidance per playbook (data/attack_class_catalog.json): {"validation_rules": str, "classes": {playbook_id: [{"title","trace"}]}}."""
+    p = os.path.join(os.path.dirname(__file__), "data", "attack_class_catalog.json")
+    with open(p, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
 def select_playbooks(arch: Dict) -> List[Dict]:
     """Choose playbooks whose signals appear in the architecture. Each result says which signals matched. Playbooks without a
     matching signal are not selected; a reviewer can still add one by hand."""

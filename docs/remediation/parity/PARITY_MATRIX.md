@@ -7,6 +7,9 @@ Our implementation is independent. No upstream code or prompt text is copied or 
 
 Status words: IMPLEMENTED-UNTESTED-AGAINST-UPSTREAM (exists, tested only by our own unit tests), PARTIAL (some behavior, named gaps), MISSING, OUT OF SCOPE BY DESIGN (our decision, stated).
 
+## Implementation update (this round)
+Own-words tracing guidance for the 112 flagged classes was written and wired in: `bench/build_catalog.py` builds `sdi_drift/data/attack_class_catalog.json`; `orchestrate.hunter_prompt` now adds the entries for the selected playbook plus shared validation rules. Tests: `tests/test_attack_class_catalog.py` (completeness against the appendix gaps, structure, prompt wiring, reproducibility). This closes the "missing text" gap only. It is NOT evidence of detection quality, has had no human review, and has never been run with a real agent. The 41 classes scored 0.50 or higher were not reviewed and not changed. Status for the ten domain rows below moves from "PARTIAL" gaps to "PARTIAL: guidance written, unreviewed, untested in a live run". The process-file gaps (report split, routing rules, ledger interop, non-Python architecture facts) are still open.
+
 ## Domain reference files (10)
 Our equivalent is `sdi_drift/data/hunting_playbooks.json` (23 playbooks with signals, attack classes, CWEs and questions), selected by `sdi_drift/playbooks.py` and consumed by the hunting prompts in `sdi_drift/orchestrate.py`.
 Class-level numbers come from the heuristic appendix (lexical, below 0.50 treated as a GAP, human review required).
