@@ -421,6 +421,12 @@ class RunResult:
     concurrency: int = 1
 
 
+def process_wave(items: List, results: List, process: Callable) -> List[bool]:
+    """Apply `process` to EVERY (item, result) pair in the fixed item order and return the per-item outcomes. A False outcome (for example a budget refusal)
+    never stops the remaining, already completed results from being merged."""
+    return [process(pid, units, doc, entry) for (pid, units), (doc, entry) in zip(items, results)]
+
+
 _LOG_LOCK = threading.Lock()
 MAX_CONCURRENCY = 4
 
@@ -574,7 +580,12 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
 
         def hunt_invoke(p: Dict, units: List[Dict], tag: str):
             holder: List[Dict] = []
-            doc = _call(hunter, tag + ":" + p["id"], hunter_prompt(pb_full[p["id"]], arch, units), snap, timeout, budget, log, sink=holder, cancel=cancel)
+            try:
+                doc = _call(hunter, tag + ":" + p["id"], hunter_prompt(pb_full[p["id"]], arch, units), snap, timeout, budget, log, sink=holder, cancel=cancel)
+            except Exception as e:  # one hunter's internal failure must never discard the other completed invocations of the wave
+                with _LOG_LOCK:
+                    log.append({"role": tag + ":" + p["id"], "ok": False, "error": f"hunter invocation raised {type(e).__name__}"})
+                return None, {}
             return doc, (holder[-1] if holder else {})
 
         def hunt(p: Dict, units: List[Dict], tag: str) -> bool:
@@ -593,9 +604,8 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
             with ThreadPoolExecutor(max_workers=min(concurrency, len(items))) as ex:
                 futs = [ex.submit(hunt_invoke, {"id": pid}, units, tag) for pid, units in items]
                 done = [f.result() for f in futs]
-            for (pid, units), (doc, entry) in zip(items, done):
-                if not hunt_process({"id": pid}, units, tag, doc, entry):
-                    break
+            # Every completed invocation is processed, even when another hunter of the wave was refused for budget: those results were paid for and authorised.
+            process_wave(items, done, lambda pid, units, doc, entry: hunt_process({"id": pid}, units, tag, doc, entry))
 
         def hunt_process(p: Dict, units: List[Dict], tag: str, doc, entry: Dict) -> bool:
             mine: List[Dict] = []
@@ -607,7 +617,8 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
                     doc = None
             if doc is None:
                 if not budget.can_spend(1):
-                    res.incomplete_reasons.append("budget_exhausted_before_all_playbooks_were_hunted")
+                    if "budget_exhausted_before_all_playbooks_were_hunted" not in res.incomplete_reasons:
+                        res.incomplete_reasons.append("budget_exhausted_before_all_playbooks_were_hunted")
                     return False
                 for u in units:
                     u["status"], u["limitations"] = "blocked", "hunter invocation failed or returned output outside the contract"

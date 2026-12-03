@@ -155,3 +155,44 @@ class Parallel(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Integrity(Base):
+    """Owner review item 4: results of completed, authorised invocations are never lost because a sibling was refused, failed, cancelled or finished late."""
+
+    def test_process_wave_processes_everything_even_after_a_refusal(self):
+        seen = []
+        outs = O.process_wave([("a", 1), ("b", 2), ("c", 3)], [(None, {}), ("doc-b", {}), ("doc-c", {})],
+                              lambda pid, units, doc, entry: (seen.append((pid, doc)) or doc is not None))
+        self.assertEqual(outs, [False, True, True]); self.assertEqual(seen, [("a", None), ("b", "doc-b"), ("c", "doc-c")])
+
+    def test_every_completed_invocation_is_merged_when_the_budget_runs_out_mid_wave(self):
+        for limit in (None, 9, 8, 7, 6):
+            p = Probe(doc_for, delay=0.02)
+            res = self.go(p, concurrency=4, max_invocations=limit)
+            ran = [r for r in p.roles if r.startswith("hunter")]
+            have = {c["discovered_by"]["id"] for c in res.candidates}
+            for r in ran:   # every hunter that actually ran and returned a candidate is present
+                self.assertIn(r, have, (limit, ran, have))
+            if limit is not None:
+                self.assertLessEqual(len(p.roles), limit)
+
+    def test_budget_refusal_is_reported_once_and_marks_the_run_incomplete(self):
+        p = Probe(doc_for, delay=0.0)
+        res = self.go(p, concurrency=4, max_invocations=7)
+        self.assertEqual(res.run_status, "incomplete")
+        self.assertLessEqual(res.incomplete_reasons.count("budget_exhausted_before_all_playbooks_were_hunted"), 1)
+
+    def test_out_of_order_completion_with_partial_failure_is_deterministic(self):
+        def slow(role):
+            if role.endswith(":web-app"):
+                time.sleep(0.25)
+        a = self.go(Probe(doc_for, delay=0.0, on_call=slow, fail_for=("authz",)), concurrency=3)
+        b = self.go(Probe(doc_for, delay=0.0, fail_for=("authz",)), concurrency=1)
+        self.assertEqual([c["id"] for c in a.candidates], [c["id"] for c in b.candidates])
+
+    def test_cancel_after_the_first_hunter_keeps_its_result(self):
+        ev = threading.Event()
+        p = Probe(doc_for, delay=0.0, on_call=lambda role: ev.set() if role.startswith("hunter") else None)
+        res = self.go(p, concurrency=1, cancel=ev)
+        self.assertTrue(res.candidates); self.assertTrue(any("cancelled" in r for r in res.incomplete_reasons))

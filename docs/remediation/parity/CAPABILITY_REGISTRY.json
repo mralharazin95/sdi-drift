@@ -2804,7 +2804,7 @@
     "tests/test_routing_integration.py"
    ],
    "real_agent_validation": "NOT_RUN",
-   "limitations": "Python only; flow-insensitive per function; no alias/heap model, dynamic dispatch, middleware or stored (second-order) flows; flows are candidates, never findings; unmeasured false-positive rate"
+   "limitations": "Python only; sink-specific guard and sanitizer semantics with identity checks; numeric provenance kept for object-reference, size and amount sinks; flow-insensitive per function; no alias/heap model, dynamic dispatch, middleware or stored (second-order) flows; flows are candidates, never findings; unmeasured false-positive rate"
   },
   {
    "id": "CAP-P07",
