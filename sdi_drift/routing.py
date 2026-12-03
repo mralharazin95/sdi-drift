@@ -10,12 +10,13 @@ from typing import Dict, List
 
 # sink class of a data flow -> (playbook, attack class)
 SINK_ROUTE = {"command-exec": ("web-app", "injection"), "code-exec": ("web-app", "injection"), "sql": ("web-app", "injection"), "template": ("web-app", "injection"),
-              "deserialization": ("web-app", "injection"), "filesystem": ("web-app", "file-upload"), "outbound-http": ("web-app", "ssrf")}
+              "deserialization": ("web-app", "injection"), "filesystem": ("web-app", "file-upload"), "outbound-http": ("web-app", "ssrf"),
+              "object-reference": ("authz", "idor"), "resource-size": ("availability", "unbounded-input"), "amount-update": ("financial", "price-tampering")}
 # business-logic candidate kind -> (playbook, attack class)
 BL_ROUTE = {"BL-OWNERSHIP": ("authz", "idor"), "BL-TENANT": ("multi-tenant", "cross-tenant-read"), "BL-STATE": ("business-logic", "workflow-bypass"),
             "BL-TXN": ("business-logic", "race-condition"), "BL-WORKFLOW": ("business-logic", "workflow-bypass"), "BL-AMOUNT": ("financial", "price-tampering")}
 INV_ROUTE = ("business-logic", "abuse-of-feature")
-WEIGHT = {"TAINTED": 4, "MITIGATED": 2, "VALIDATED": 1, "SANITIZED": 1}
+WEIGHT = {"NUMERIC_PROVENANCE": 3, "TAINTED": 4, "MITIGATED": 2, "VALIDATED": 1, "SANITIZED": 1}
 
 
 def _evidence(arch: Dict) -> Dict[str, Dict]:

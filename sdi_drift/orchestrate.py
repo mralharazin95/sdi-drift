@@ -553,6 +553,11 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
             pid = next((p["id"] for p in pbs if set(want) & set(pb_full[p["id"]]["attack_classes"])), pbs[0]["id"] if pbs else "general")
             out.setdefault(pid, []).append(u)
         return out
+    sa = arch.get("source_analysis") or {}
+    if sa.get("incomplete_count") or sa.get("file_walk_truncated"):
+        shown = ", ".join(f"{r['file']} ({r['status']})" for r in sa.get("incomplete", [])[:8])
+        res.incomplete_reasons.append(f"{sa.get('incomplete_count', 0)} source file(s) not fully analysed" + (f": {shown}" if shown else "") +
+                                      ("; file walk truncated" if sa.get("file_walk_truncated") else "") + "; coverage of this code is not established")
     if derived:
         ledger_errs = COV.check_against_architecture(ledger, arch)
         res.incomplete_reasons += [f"architecture consistency: {e}" for e in ledger_errs[:5]]

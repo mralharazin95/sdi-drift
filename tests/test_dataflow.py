@@ -52,9 +52,9 @@ class Flow(unittest.TestCase):
         r = run({"a.py": "import shlex\nfrom flask import request\ndef h():\n    n = shlex.quote(request.args['n'])\n    cur.execute(\"select \" + n)\n"})
         self.assertEqual(states(r, "sql"), [("sql", "TAINTED")])
 
-    def test_integer_conversion_removes_taint(self):
+    def test_integer_conversion_mitigates_injection_but_is_still_reported_as_sanitized(self):
         r = run({"a.py": "from flask import request\ndef h():\n    i = int(request.args['i'])\n    cur.execute('select ' + str(i))\n"})
-        self.assertEqual(states(r), [])
+        self.assertEqual(states(r), [("sql", "SANITIZED")]); self.assertIn("sanitizer:numeric-conversion", r["flows"][0]["sanitizers"])
 
     def test_validation_guard_marks_validated(self):
         r = run({"a.py": "import os\nfrom flask import request\ndef h():\n    d = request.args['d']\n    if not d.isalnum():\n        return 'no'\n    os.system('ls ' + d)\n"})

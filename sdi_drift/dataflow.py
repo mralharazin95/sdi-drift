@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import ast
 import os
+import re
 from typing import Dict, FrozenSet, List, Optional, Set, Tuple
 
 from . import arch as AR
+from . import sourcecov as SC
 
 MAX_DEPTH = 8
 Label = Tuple[Tuple[str, str, int, str], FrozenSet[str]]  # ((kind, file, line, expr), sanitizer tags)
@@ -29,12 +31,26 @@ SOURCE_ATTRS = {"request.args": "network", "request.form": "network", "request.j
                 "self.path": "network", "self.headers": "network", "self.rfile": "network", "sys.argv": "cli", "os.environ": "environment"}
 SOURCE_CALLS = {"input": "stdin", "getenv": "environment", "os.getenv": "environment", "sys.stdin.read": "stdin", "sys.stdin.readline": "stdin"}
 CLI_PARSE = {"parse_args", "parse_known_args"}
-CONVERTERS = {"int", "float", "bool", "len", "ord", "hash", "id", "uuid.UUID", "UUID", "ipaddress.ip_address", "Decimal", "decimal.Decimal", "datetime.fromisoformat"}
-SANITIZERS = {  # call name (tail) -> sink classes it neutralises
-    "quote": {"command-exec"}, "shlex.quote": {"command-exec"}, "escape": {"template", "html"}, "html.escape": {"template", "html"},
-    "basename": {"filesystem"}, "secure_filename": {"filesystem"}, "literal_eval": {"code-exec"}, "safe_join": {"filesystem"},
-    "urlparse_allowlisted": {"outbound-http"}, "quote_plus": {"outbound-http"}}
-GUARD_CALLS = {"isalnum", "isdigit", "isalpha", "isnumeric", "isidentifier", "fullmatch"}
+INJECTION_CLASSES = frozenset({"command-exec", "sql", "code-exec", "template", "filesystem", "outbound-http", "deserialization"})
+BUILTIN_CONVERTERS = {"int", "float", "bool", "len", "ord"}                       # only when the name is not shadowed by repository code
+IMPORTED_CONVERTERS = {"uuid.UUID", "ipaddress.ip_address", "decimal.Decimal"}   # fully qualified, resolved through the file's imports
+SANITIZERS = {  # FULLY QUALIFIED name -> sink classes it neutralises. A name only counts when it resolves through an import of that module.
+    "shlex.quote": {"command-exec"}, "html.escape": {"template"}, "markupsafe.escape": {"template"}, "flask.escape": {"template"}, "jinja2.escape": {"template"},
+    "os.path.basename": {"filesystem"}, "werkzeug.utils.secure_filename": {"filesystem"}, "werkzeug.security.safe_join": {"filesystem"}, "ast.literal_eval": {"code-exec"}}
+# Validation guards are NOT universal sanitizers. Each guard covers only the sink classes whose dangerous characters it excludes:
+# alphanumeric/alphabetic strings exclude shell, SQL, path and markup metacharacters but can still be a code name, an object to deserialize or a host name.
+GUARD_COVERS = {"isalnum": {"command-exec", "sql", "filesystem", "template"}, "isalpha": {"command-exec", "sql", "filesystem", "template"},
+                "isdigit": {"command-exec", "sql", "filesystem", "template", "code-exec"}, "isnumeric": {"command-exec", "sql", "filesystem", "template", "code-exec"},
+                "isdecimal": {"command-exec", "sql", "filesystem", "template", "code-exec"}, "isidentifier": {"sql", "template"},
+                "allowlist": set(INJECTION_CLASSES), "fullmatch": set()}   # fullmatch is judged from its literal pattern in _guard_vars
+GUARD_CALLS = set(GUARD_COVERS) - {"allowlist"}
+_ALNUM = {"command-exec", "sql", "filesystem", "template"}
+COVERS_BY_TAG = {"guard:" + k: v for k, v in GUARD_COVERS.items()}
+COVERS_BY_TAG.update({"guard:fullmatch-safe-charset": _ALNUM, "guard:fullmatch-unverified": set()})
+VALUE_ATTR = re.compile(r"(balance|stock|inventory|credit|quota|remaining|available|points|amount|price|total|quantity|qty)", re.I)
+FETCH_TAILS = {"get", "get_or_404", "first_or_404", "one", "find", "find_one", "fetch", "load", "get_object_or_404", "get_by_id"}
+SIZE_CALLS = {"range", "bytearray", "sleep", "time.sleep", "randbytes", "urandom", "os.urandom"}
+SAFE_PATTERN = re.compile(r"^\^?\(?\[(?:[A-Za-z0-9_\\-]|a-z|A-Z|0-9)+\]\+?\)?\$?$")
 PROPAGATING_METHODS = {"strip", "lstrip", "rstrip", "lower", "upper", "format", "join", "replace", "split", "rsplit", "encode", "decode", "get", "read", "title",
                        "casefold", "splitlines", "partition", "removeprefix", "removesuffix", "items", "values", "keys", "copy", "pop", "load", "loads", "dumps"}
 TERMINATORS = (ast.Return, ast.Raise, ast.Continue, ast.Break)
@@ -72,6 +88,7 @@ class Analyzer:
         self.funcs: Dict[Tuple[str, str], Fn] = {}
         self.modules: Dict[str, str] = {}
         self.imports: Dict[str, Dict[str, Tuple]] = {}
+        self.ext: Dict[str, Dict[str, str]] = {}
         self.uncertainty: List[Dict] = []
         self.hits: Dict[Tuple, Dict] = {}
         self.memo: Dict[Tuple, Set[Label]] = {}
@@ -83,11 +100,14 @@ class Analyzer:
         for rel in self.files:
             if not rel.endswith(".py"):
                 continue
+            text, st, detail = SC.read_source(self.root, rel)
+            if st != "ok":
+                self.stats["unparsed"] += 1
+                self.note("source-" + st, rel, 0, f"{detail}; no flow through this file is known")
+                continue
             try:
-                with open(os.path.join(self.root, rel), "r", encoding="utf-8", errors="ignore") as fh:
-                    text = fh.read(400000)
                 self.trees[rel] = ast.parse(text)
-            except (OSError, SyntaxError, ValueError, RecursionError):
+            except (SyntaxError, ValueError, RecursionError):
                 self.stats["unparsed"] += 1
                 self.note("unparsed-file", rel, 0, "file could not be parsed; no flow through it is known")
                 continue
@@ -97,6 +117,7 @@ class Analyzer:
             for n in tree.body:
                 self._index(rel, n, None, "")
             self.imports[rel] = self._imports(rel, tree)
+            self.ext[rel] = self._ext_imports(rel, tree)
 
     def _index(self, rel, n, cls, prefix) -> None:
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -139,6 +160,31 @@ class Analyzer:
                     elif t:
                         out[a.asname or a.name] = ("func", t, a.name)
         return out
+
+    def _ext_imports(self, rel, tree) -> Dict[str, str]:
+        """alias -> fully qualified name, only for imports that do NOT resolve to a repository module (those could be shadows of a stdlib name)."""
+        out: Dict[str, str] = {}
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Import):
+                for a in n.names:
+                    if a.name in self.modules or a.name.split(".")[0] in self.modules:
+                        continue
+                    out[a.asname or a.name.split(".")[0]] = a.name if a.asname else a.name.split(".")[0]
+            elif isinstance(n, ast.ImportFrom) and not n.level and n.module and n.module not in self.modules and n.module.split(".")[0] not in self.modules:
+                for a in n.names:
+                    if a.name != "*" and (n.module + "." + a.name) not in self.modules:
+                        out[a.asname or a.name] = n.module + "." + a.name
+        return out
+
+    def qualify(self, fn: Fn, name: str) -> Optional[str]:
+        """The fully qualified library name a call really refers to, or None when it is shadowed by repository code or cannot be identified."""
+        if not name:
+            return None
+        first, _, rest = name.partition(".")
+        if (fn.rel, first) in self.funcs or (fn.cls and (fn.rel, f"{fn.cls}.{first}") in self.funcs) or first in self.imports.get(fn.rel, {}):
+            return None
+        base = self.ext.get(fn.rel, {}).get(first)
+        return None if base is None else (base + ("." + rest if rest else ""))
 
     def note(self, kind: str, rel: str, line: int, why: str) -> None:
         k = (kind, rel, line)
@@ -223,8 +269,12 @@ class Analyzer:
                 tgt = test.func.value if isinstance(test.func, ast.Attribute) and tail != "fullmatch" else (test.args[-1] if test.args else None)
                 if isinstance(test.func, ast.Attribute) and tail == "fullmatch" and test.args:
                     tgt = test.args[-1]
+                tag = "guard:" + tail
+                if tail == "fullmatch":
+                    pat = test.func.value.args[0] if isinstance(test.func, ast.Attribute) and isinstance(test.func.value, ast.Call) and test.func.value.args else (test.args[0] if len(test.args) > 1 else None)
+                    tag = "guard:fullmatch-safe-charset" if isinstance(pat, ast.Constant) and isinstance(pat.value, str) and SAFE_PATTERN.match(pat.value) else "guard:fullmatch-unverified"
                 if isinstance(tgt, (ast.Name, ast.Attribute)):
-                    out.append((_dotted(tgt), "guard:" + tail))
+                    out.append((_dotted(tgt), tag))
         elif isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.ops[0], ast.In) and isinstance(test.left, (ast.Name, ast.Attribute)):
             c = test.comparators[0]
             if isinstance(c, (ast.Tuple, ast.List, ast.Set, ast.Dict)) and all(isinstance(e, ast.Constant) for e in (c.elts if not isinstance(c, ast.Dict) else c.keys) if e is not None):
@@ -249,18 +299,22 @@ class Analyzer:
     def _apply_guard(self, env, names: List[Tuple[str, str]]) -> None:
         for nm, tag in names:
             if nm in env:
-                env[nm] = {(o, san | {"*", tag}) for o, san in env[nm]}
+                cov = frozenset(COVERS_BY_TAG.get(tag, set())) | {tag}
+                env[nm] = {(o, san | cov) for o, san in env[nm]}
 
     def _stmt(self, fn, st, env, rets, stack, depth) -> None:
         ev = lambda e: self.ev(fn, e, env, stack, depth)  # noqa: E731
         if isinstance(st, ast.Assign):
             v = ev(st.value)
             for t in st.targets:
+                self._amount(fn, st, t, v, stack)
                 self._assign(t, v, env)
         elif isinstance(st, ast.AnnAssign) and st.value is not None:
             self._assign(st.target, ev(st.value), env)
         elif isinstance(st, ast.AugAssign):
-            self._assign(st.target, ev(st.value) | self.ev(fn, st.target, env, stack, depth), env)
+            v = ev(st.value)
+            self._amount(fn, st, st.target, v, stack)
+            self._assign(st.target, v | self.ev(fn, st.target, env, stack, depth), env)
         elif isinstance(st, ast.Return):
             if st.value is not None:
                 rets |= ev(st.value)
@@ -297,6 +351,13 @@ class Analyzer:
             self._block(fn, st.orelse + st.finalbody, env, rets, stack, depth)
         elif isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             self.note("nested-definition", fn.rel, st.lineno, "nested function or class bodies are analysed only if they are top-level or methods")
+
+    def _amount(self, fn, st, target, labels, stack) -> None:
+        if isinstance(target, ast.Attribute) and VALUE_ATTR.search(target.attr):
+            for lab in sorted(labels, key=repr):
+                if "numeric" in lab[1]:
+                    self._record(fn, st.lineno, "amount-update", _dotted(target), lab, stack, "NUMERIC_PROVENANCE",
+                                 "numeric conversion mitigates injection only; the attacker still chooses this amount (bounds, sign, ownership and transaction safety must be checked separately)")
 
     def _assign(self, t, v, env) -> None:
         if isinstance(t, (ast.Name, ast.Attribute)):
@@ -354,11 +415,19 @@ class Analyzer:
         sink = AR.SINKS.get(name) or ("sql" if tail in ("execute", "executemany") else None)
         if sink:
             self._sink(fn, c, sink, name, argv, kw, stack)
-        if name in CONVERTERS or tail in CONVERTERS and name == tail:
-            return set()
-        san = SANITIZERS.get(name) or SANITIZERS.get(tail)
+        q = self.qualify(fn, name)
+        is_conv = (name in BUILTIN_CONVERTERS and (fn.rel, name) not in self.funcs and name not in self.imports.get(fn.rel, {}) and name not in self.ext.get(fn.rel, {})) or (q in IMPORTED_CONVERTERS)
+        if is_conv:
+            # numeric conversion mitigates INJECTION only. The attacker still chooses the value, so provenance is kept (numeric) for object-reference,
+            # resource-size and amount-update analysis instead of being erased.
+            return {(o, s | INJECTION_CLASSES | {"numeric", "sanitizer:numeric-conversion"}) for o, s in allargs}
+        san = SANITIZERS.get(q) if q else None
         if san is not None and allargs:
-            return {(o, s | frozenset(san) | {"sanitizer:" + tail}) for o, s in allargs}
+            return {(o, s | frozenset(san) | {"sanitizer:" + q}) for o, s in allargs}
+        if san is None and allargs and tail in {x.split(".")[-1] for x in SANITIZERS}:
+            self.note("unverified-sanitizer", fn.rel, c.lineno, f"'{name}' has the name of a known sanitizer but does not resolve to the library function (shadowed by repository code or unidentified import); its protection is NOT assumed")
+        if allargs and not sink and self.resolve(fn, c) is None:
+            self._biz(fn, c.lineno, name, tail, argv, stack)
         if sink:
             return set()  # a sink's result (rows, process output) is not attacker-controlled input; second-order flows are out of scope and noted
         g = self.resolve(fn, c)
@@ -384,6 +453,25 @@ class Analyzer:
         self.note("unresolved-call", fn.rel, c.lineno, f"tainted data passed to {name or _txt(c.func)}(), which is not in the repository index (library, method on an unknown object or dynamic call); result conservatively treated as tainted")
         return allargs
 
+    def _biz(self, fn, line, name, tail, argv, stack) -> None:
+        """Security-relevant uses of a numeric value the attacker chose: object reference, resource size. (amount updates are handled in _stmt)"""
+        cls = "object-reference" if tail in FETCH_TAILS else ("resource-size" if name in SIZE_CALLS or tail in SIZE_CALLS else None)
+        if not cls:
+            return
+        for lab in sorted(set().union(*argv) if argv else (), key=repr):
+            if "numeric" in lab[1]:
+                self._record(fn, line, cls, name, lab, stack, "NUMERIC_PROVENANCE", "numeric conversion mitigates injection only; the attacker still chooses this value (authorization, ownership, quota or size must be checked separately)")
+
+    def _record(self, fn, line, sink, name, lab, stack, state, mitig="") -> None:
+        origin, san = lab
+        key = (origin, fn.rel, line, sink, state)
+        if key in self.hits:
+            return
+        self.hits[key] = {"state": state, "source": {"kind": origin[0], "file": origin[1], "line": origin[2], "expression": origin[3]},
+                          "sink": {"class": sink, "call": name, "file": fn.rel, "line": line}, "path": [f"{r}:{ln} {q}" for r, ln, q in stack],
+                          "sanitizers": sorted(t for t in san if t.startswith(("guard:", "sanitizer:"))), "mitigation": mitig, "controls_not_applicable": [],
+                          "files_crossed": sorted({r for r, _, _ in stack} | {origin[1], fn.rel}), "basis": "static-taint-heuristic", "confirmed": False}
+
     def _sink(self, fn, c, sink, name, argv, kw, stack) -> None:
         dangerous: List[Set[Label]]
         mitig = None
@@ -400,20 +488,17 @@ class Analyzer:
         else:
             dangerous = list(argv) + list(kw.values())
         labels: Set[Label] = set().union(*dangerous) if dangerous else set()
-        for (origin, san) in labels:
-            if "*" in san or sink in san:
-                state = "VALIDATED" if any(t.startswith("guard:") for t in san) else "SANITIZED"
+        for (origin, san) in sorted(labels, key=repr):
+            controls = sorted(t for t in san if t.startswith(("guard:", "sanitizer:")))
+            if sink in san:
+                state = "VALIDATED" if any(t.startswith("guard:") for t in controls) and not any(t.startswith("sanitizer:") for t in controls) else "SANITIZED"
             elif mitig:
                 state = "MITIGATED"
             else:
                 state = "TAINTED"
-            key = (origin, fn.rel, c.lineno, sink, state)
-            if key in self.hits:
-                continue
-            self.hits[key] = {"state": state, "source": {"kind": origin[0], "file": origin[1], "line": origin[2], "expression": origin[3]},
-                              "sink": {"class": sink, "call": name, "file": fn.rel, "line": c.lineno}, "path": [f"{r}:{ln} {q}" for r, ln, q in stack],
-                              "sanitizers": sorted(t for t in san if t != "*"), "mitigation": mitig or "", "files_crossed": sorted({r for r, _, _ in stack} | {origin[1], fn.rel}),
-                              "basis": "static-taint-heuristic", "confirmed": False}
+            self._record(fn, c.lineno, sink, name, (origin, san), stack, state, mitig or "")
+            if state in ("TAINTED", "MITIGATED") and controls:   # a control exists but does not apply to THIS sink class: say so
+                self.hits[(origin, fn.rel, c.lineno, sink, state)]["controls_not_applicable"] = controls
 
     # ------------------------------------------------------------ output
     def result(self) -> Dict:
@@ -436,7 +521,8 @@ class Analyzer:
             unc.append({"kind": "unsupported-language", "file": "*" + ext, "line": 0, "note": f"{n} {ext} file(s): data-flow analysis supports Python only; no flow through them is known"})
         unc.append({"kind": "model-limit", "file": "", "line": 0, "note": "flow-insensitive per function; no alias/heap model; framework middleware, dynamic dispatch, callbacks and second-order (stored) flows are not followed"})
         return {"schema": "sdi-dataflow/1", "flows": flows, "uncertainty": unc[:300], "stats": dict(self.stats, flows=len(flows),
-                tainted=sum(1 for f in flows if f["state"] == "TAINTED")), "confirmed": False,
+                tainted=sum(1 for f in flows if f["state"] == "TAINTED"),
+                numeric_provenance=sum(1 for f in flows if f["state"] == "NUMERIC_PROVENANCE")), "confirmed": False,
                 "note": "Candidates only. Each flow needs validation by an agent or human; SANITIZED and VALIDATED flows are listed so a reviewer can check the control instead of assuming it works."}
 
 

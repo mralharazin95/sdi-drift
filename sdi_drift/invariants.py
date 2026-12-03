@@ -23,6 +23,7 @@ import re
 from typing import Dict, List, Optional
 
 from . import arch as AR
+from . import sourcecov as SC
 
 IDENT_NAMES = {"current_user", "user", "g", "session", "request.user", "user_id", "uid", "principal", "identity", "me", "actor"}
 OWNER_FIELDS = {"owner", "owner_id", "user_id", "created_by", "author_id", "account_id", "customer_id", "tenant_id", "org_id"}
@@ -226,10 +227,11 @@ def analyze(root: str, files: List[str]) -> Dict:
     sqls: List[Dict] = []
     spec = load_spec(root)
     unparsed = 0
+    skipped: List[str] = []
     for rel in sorted(f for f in files if f.endswith(".py")):
-        try:
-            text = open(os.path.join(root, rel), "r", encoding="utf-8", errors="ignore").read(400000)
-        except OSError:
+        text, st, detail = SC.read_source(root, rel)
+        if st != "ok":
+            skipped.append(f"{rel}: {st} ({detail}); no business-logic facts for this file")
             continue
         r = analyze_file(rel, text)
         unparsed += 1 if r["unparsed"] else 0
@@ -249,5 +251,6 @@ def analyze(root: str, files: List[str]) -> Dict:
            "a candidate is a lead for an agent or human, not a confirmed vulnerability; absence of a candidate is not evidence of safety"] + spec["errors"]
     if unparsed:
         unc.append(f"{unparsed} Python file(s) could not be parsed")
+    unc += ["file not analysed: " + x for x in skipped[:50]]
     return {"schema": "sdi-invariants/1", "candidates": cands, "state_transitions": transitions[:200], "application_invariants_loaded": [i["id"] for i in spec["invariants"]],
             "uncertainty": unc, "confirmed": False}

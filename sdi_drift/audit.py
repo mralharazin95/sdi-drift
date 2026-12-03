@@ -111,6 +111,8 @@ def recon(root: str, max_files: int = 5000) -> Dict:
     from . import arch as _arch
     facts = _arch.build(root, files)
     from . import dataflow as _df, invariants as _inv
+    from . import sourcecov as _sc
+    source_analysis = _sc.assess(root, files, walk_truncated=len(files) >= max_files)
     taint = _df.analyze(root, files)
     logic = _inv.analyze(root, files)
     ep = entry_points[:200]
@@ -123,8 +125,8 @@ def recon(root: str, max_files: int = 5000) -> Dict:
         "signals": sig,
         "entry_points": ep,
         **facts,
-        "taint_analysis": taint, "business_logic": logic,
-        "known_limitations": facts["analysis_limits"] + ["regex signals are keyword hints and can be wrong in both directions",
+        "source_analysis": source_analysis, "taint_analysis": taint, "business_logic": logic,
+        "known_limitations": facts["analysis_limits"] + ([f"{source_analysis['incomplete_count']} source file(s) not fully analysed (oversized, unreadable, undecodable, unparsed or unsupported language); see source_analysis"] if source_analysis["incomplete_count"] else []) + (["file walk hit the max_files limit: some files were never seen"] if source_analysis["file_walk_truncated"] else []) + ["regex signals are keyword hints and can be wrong in both directions",
                                                           "an empty field means nothing was found by this analysis; see `undetermined` for the reason"],
         "source_paths": [f for f in files if os.path.splitext(f)[1].lower() in LANGS],
     }
