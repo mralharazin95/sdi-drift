@@ -300,24 +300,27 @@ class Budget:
     max_invocations: Optional[int]
     used: int = 0
     reserve: int = 0
+    floor: int = 0  # part of the reserve that only a from_floor caller (final verification) may spend
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
-    def can_spend(self, n: int = 1, from_reserve: bool = False) -> bool:
+    def can_spend(self, n: int = 1, from_reserve: bool = False, from_floor: bool = False) -> bool:
         if self.max_invocations is None:
             return True
         with self._lock:
-            free = self.max_invocations - self.used - (0 if from_reserve else self.reserve)
+            free = self.max_invocations - self.used - (0 if from_reserve else self.reserve) - (0 if (from_floor or not from_reserve) else self.floor)
         return free >= n
 
     def spend(self) -> None:
         with self._lock:
             self.used += 1
 
-    def try_spend(self, n: int = 1, from_reserve: bool = False) -> bool:
-        """Atomic check-and-reserve. With concurrent hunters, `can_spend` then `spend` would let two threads both take the last slot."""
+    def try_spend(self, n: int = 1, from_reserve: bool = False, from_floor: bool = False) -> bool:
+        """Atomic check-and-reserve. With concurrent invocations, `can_spend` then `spend` would let two threads both take the last slot.
+        `floor` is the reserved final-verification capacity: hunters cannot touch the reserve at all, and reserve callers (validators,
+        critics) cannot touch the floor; only a from_floor call (final verification) may spend it."""
         with self._lock:
             if self.max_invocations is not None:
-                free = self.max_invocations - self.used - (0 if from_reserve else self.reserve)
+                free = self.max_invocations - self.used - (0 if from_reserve else self.reserve) - (0 if (from_floor or not from_reserve) else self.floor)
                 if free < n:
                     return False
             self.used += n
@@ -435,7 +438,8 @@ MAX_CONCURRENCY = 4
 
 
 def _call(adapter: Adapter, role: str, prompt: str, snap: str, timeout: int, budget: Budget, log: List[Dict], from_reserve: bool = False,
-          subject: Optional[Dict] = None, sink: Optional[List[Dict]] = None, cancel: Optional[threading.Event] = None) -> Optional[object]:
+          subject: Optional[Dict] = None, sink: Optional[List[Dict]] = None, cancel: Optional[threading.Event] = None,
+          from_floor: bool = False) -> Optional[object]:
     """One agent invocation in its own fresh workspace. Thread-safe: the budget reservation is atomic, the log append is locked, and `sink` (when given)
     receives this call's log entry so a concurrent caller never reads `log[-1]` that another thread wrote."""
     def _log(e: Dict) -> Dict:
@@ -447,7 +451,7 @@ def _call(adapter: Adapter, role: str, prompt: str, snap: str, timeout: int, bud
     if cancel is not None and cancel.is_set():
         _log({"role": role, "skipped": "cancelled"})
         return None
-    if not budget.try_spend(1, from_reserve):
+    if not budget.try_spend(1, from_reserve, from_floor):
         _log({"role": role, "skipped": "budget"})
         return None
     inv_id = "inv-" + secrets.token_hex(6)
@@ -508,9 +512,10 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
               key: Optional[bytes] = None, concurrency: int = 1, cancel: Optional[threading.Event] = None) -> RunResult:
     """Hunt -> validate (fresh invocation) -> critic -> final verify. Writes artifacts and returns what happened.
     Findings leave here as needs_validation or rejected; confirmation is a separate, evidence-gated step.
-    `concurrency` > 1 runs the hunters of one wave in parallel (at most MAX_CONCURRENCY), each in its own fresh workspace, with an atomic budget
-    reservation per invocation; results are merged in a fixed order so the candidate list does not depend on which hunter finished first.
-    Validators, critics and final verification stay sequential. `cancel` stops new invocations from starting; running ones finish."""
+    `concurrency` > 1 runs the hunters of one wave and the validators of one validation round in parallel (at most MAX_CONCURRENCY), each in its own
+    fresh workspace, with an atomic budget reservation per invocation; results are merged in a fixed order so the candidate list does not depend on
+    which invocation finished first. Validators draw from the budget reserve but never from the floor reserved for final verification; critics and
+    final verification stay sequential. `cancel` stops new invocations from starting; running ones finish."""
     if not isinstance(concurrency, int) or isinstance(concurrency, bool) or concurrency < 1:
         raise ValueError("concurrency must be an integer >= 1")
     concurrency = min(concurrency, MAX_CONCURRENCY)
@@ -578,7 +583,8 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
         res.ledger = ledger
         _write_all(res, arch, log, adapters=(hunter, validator, critic), profile=profile, gate=gate, repo=repo, key=key)
         return res
-    budget = Budget(profile, max_invocations, reserve=gate["reserved"] if max_invocations is not None else 0)
+    budget = Budget(profile, max_invocations, reserve=gate["reserved"] if max_invocations is not None else 0,
+                    floor=min(A.PROFILES[profile]["min_verifier_calls"], gate["reserved"]) if max_invocations is not None else 0)   # final verification keeps its own reserved capacity
     snaps = tempfile.mkdtemp(prefix="sdi-agent-run-")
     try:
         snap = repo
@@ -666,20 +672,30 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
         final: List[Dict] = []
 
         def validate_new(start: int) -> None:
-            """Independent validation (fresh invocation, different reviewer id) for every candidate from `start` on."""
-            for i in range(start, len(cands)):
-                c = cands[i]
+            """Independent validation (fresh invocation, different reviewer id, own workspace) for every candidate from `start` on.
+            With concurrency > 1 the validator invocations run in parallel; results are processed in candidate order, so the outcome does
+            not depend on finish order. Validators draw from the reserve but never from the floor reserved for final verification."""
+            items = [(i, cands[i]) for i in range(start, len(cands))]
+
+            def v_invoke(i: int, c: Dict):
                 c["validator"] = {"id": f"validator:{i}", "model": validator.model, "adapter": validator.name}
+                holder: List[Dict] = []
+                doc = _call(validator, f"validator:{i}", validator_prompt({k: v for k, v in c.items() if k not in ("validator",)}), snap, timeout, budget, log,
+                            from_reserve=True, cancel=cancel, sink=holder,
+                            subject={"candidate_id": c["id"], "record_digest": c.get("record_digest", "")})   # reviewer provenance, written by the orchestrator
+                return doc, (holder[-1] if holder else {})
+
+            def v_process(i: int, c: Dict, doc, entry: Dict) -> bool:
                 c["confirmed_by_agent"] = False
-                doc = _call(validator, f"validator:{i}", validator_prompt({k: v for k, v in c.items() if k not in ("validator",)}), snap, timeout, budget, log, from_reserve=True, cancel=cancel)
                 if doc is not None:
                     bad = check_role_output("validator", doc)
                     if bad:
-                        log[-1]["rejected"] = "schema: " + "; ".join(bad)[:300]
+                        entry["rejected"] = "schema: " + "; ".join(bad)[:300]
                         doc = None
                 verdict = (doc or {}).get("verdict") if isinstance(doc, dict) else None
                 if doc is None:
                     res.incomplete_reasons.append(f"no usable validator verdict for {c['id']}")
+                c["validator_invocation_id"] = entry.get("invocation_id", "")
                 c["validated_digest"] = c["record_digest"]
                 c["verifier"] = {"verdict": "needs_validation", "reviewer_id": c["validator"]["id"], "notes": str((doc or {}).get("notes", ""))[:500] if isinstance(doc, dict) else "", "reject_reason": ""}
                 if verdict == "rejected":
@@ -691,9 +707,22 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
                 elif verdict not in ("supported", "needs_validation"):
                     c["verifier"]["notes"] += " (validator output unusable; stays unvalidated)"
                 c["validator_supported"] = verdict == "supported"
-                ind = A.validate_candidate({**c, "validator": c["validator"], "discovered_by": c["discovered_by"]}, strict=True)
+                cc = {**c, "validator": c["validator"], "discovered_by": c["discovered_by"]}
+                ind = A.validate_candidate(cc, strict=True)
                 c["independence_errors"] = [e for e in ind if "validator" in e or "cannot validate" in e]
+                if cc.get("independence"):   # invocation independence is recorded separately from model independence
+                    c["independence"] = cc["independence"]
                 final.append(c)
+                return True
+
+            if concurrency <= 1 or len(items) <= 1:
+                for i, c in items:
+                    doc, entry = v_invoke(i, c)
+                    v_process(i, c, doc, entry)
+                return
+            with ThreadPoolExecutor(max_workers=min(concurrency, len(items))) as ex:
+                done = [f.result() for f in [ex.submit(v_invoke, i, c) for i, c in items]]
+            process_wave(items, done, lambda i, c, doc, entry: v_process(i, c, doc, entry))
 
         # hunting waves
         hunt_many(list(assign(ledger["units"]).items())[: spec["hunter_waves"] * 6], "hunter")
@@ -739,7 +768,7 @@ def run_audit(repo: str, out_dir: str, hunter: Adapter, validator: Optional[Adap
         for c in final:
             if c["verifier"]["verdict"] == "rejected":
                 continue
-            fdoc = _call(validator, "final:" + c["validator"]["id"], final_prompt({k: c[k] for k in c if k not in ("independence_errors",)}), snap, timeout, budget, log, from_reserve=True, cancel=cancel)
+            fdoc = _call(validator, "final:" + c["validator"]["id"], final_prompt({k: c[k] for k in c if k not in ("independence_errors",)}), snap, timeout, budget, log, from_reserve=True, from_floor=True, cancel=cancel)
             if fdoc is not None:
                 bad = check_role_output("final", fdoc)
                 if bad:

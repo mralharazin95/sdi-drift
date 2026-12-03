@@ -2892,10 +2892,10 @@
    "id": "CAP-P11",
    "key": "parallel-hunters",
    "kind": "process",
-   "name": "Parallel hunter orchestration",
+   "name": "Parallel hunter and validator orchestration",
    "upstream_reference": "HUNTING.md waves",
-   "required_behavior": "Run independent hunters concurrently within budget",
-   "current_implementation": "orchestrate.run_audit(concurrency<=4, cancel): hunters of a wave run in isolated fresh workspaces, atomic Budget.try_spend, deterministic merge in fixed order, cross-hunter dedup, failure and cancellation handling; CLI --concurrency; validators, critics and final verification stay sequential",
+   "required_behavior": "Run independent hunters and validators concurrently within budget",
+   "current_implementation": "orchestrate.run_audit(concurrency<=4, cancel): hunters of a wave and validators of a validation round run in isolated fresh workspaces, atomic Budget.try_spend, a budget floor reserved for final verification, deterministic merge in fixed order, cross-hunter dedup, orchestrator-recorded reviewer provenance (candidate id and digest per invocation), failure and cancellation handling; CLI --concurrency; critics and final verification stay sequential",
    "status": "IMPLEMENTED_UNIT_TESTED",
    "priority": "P2",
    "dependencies": [
@@ -2906,7 +2906,7 @@
     "tests/test_parallel_hunters.py"
    ],
    "real_agent_validation": "NOT_RUN",
-   "limitations": "Scripted adapters only; token and USD budgets are enforced by the egress proxy, not by the orchestrator invocation counter; validator parallelism not implemented"
+   "limitations": "Scripted adapters only; token and USD budgets are enforced by the egress proxy, not by the orchestrator invocation counter; validator model independence is recorded, not provided (same adapter/model is separate invocations, not independent evaluations)"
   },
   {
    "id": "CAP-P12",

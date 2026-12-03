@@ -157,6 +157,114 @@ if __name__ == "__main__":
     unittest.main()
 
 
+def doc_many(n):
+    """One hunter doc with n distinct candidates (different lines and rule ids)."""
+    return lambda role: {"candidates": [dict(GOOD, file="app.py", line=5 + k, rule_id="r-%s-%d" % (role.split(":")[-1], k)) for k in range(n)], "coverage": []}
+
+
+class VProbe(Probe):
+    """Probe that also sleeps on validator calls, applies fail/raise/callback there, and can answer per validator index."""
+
+    def __init__(self, hunt_doc, delay=0.15, verdict_for=None, **kw):
+        super().__init__(hunt_doc, delay=delay, **kw)
+        self.verdict_for = verdict_for or (lambda i: {"verdict": "supported", "notes": ""})
+
+    def invoke(self, role, prompt, cwd, timeout):
+        if not role.startswith("validator:"):
+            return super().invoke(role, prompt, cwd, timeout)
+        with self.lock:
+            self.active += 1; self.peak = max(self.peak, self.active); self.cwds.append(cwd); self.roles.append(role)
+        try:
+            if self.on_call:
+                self.on_call(role)
+            time.sleep(self.delay)
+            if any(role.endswith(":" + x) for x in self.raise_for):
+                raise RuntimeError("boom")
+            if any(role.endswith(":" + x) for x in self.fail_for):
+                return O.AgentResult(False, error="fail", adapter="probe", simulated=True)
+            return O.AgentResult(True, wrap(self.verdict_for(int(role.split(":")[1]))), adapter="probe", model="m", provider="none", simulated=True)
+        finally:
+            with self.lock:
+                self.active -= 1
+
+
+class Validators(Base):
+    """Owner review item 7: parallel independent validators. Own fresh workspaces, atomic budget reservation, a floor reserved for final
+    verification, deterministic aggregation in candidate order, orchestrator-recorded reviewer provenance, failure and cancellation
+    handling, and invocation independence recorded separately from model independence. Scripted adapters only; no model was invoked."""
+
+    def test_validators_really_overlap_and_use_separate_workspaces(self):
+        p = VProbe(doc_many(4), delay=0.15)
+        self.go(p, concurrency=4)
+        vals = [c for c, r in zip(p.cwds, p.roles) if r.startswith("validator:")]
+        self.assertGreaterEqual(len(vals), 2)
+        self.assertGreater(p.peak, 1)                        # overlap happened
+        self.assertEqual(len(vals), len(set(vals)))          # each validator got its own fresh directory
+        self.assertTrue(all(not os.path.exists(c) for c in vals))
+
+    def test_aggregation_is_in_candidate_order_regardless_of_finish_order(self):
+        verdicts = lambda i: {"verdict": "rejected", "reject_reason": "not reproducible"} if i % 2 else {"verdict": "supported", "notes": "ok"}
+        def slow_first(role):
+            if role == "validator:0":
+                time.sleep(0.3)                              # the first validator finishes LAST
+        a = self.go(VProbe(doc_many(4), delay=0.0, verdict_for=verdicts, on_call=slow_first), concurrency=4)
+        b = self.go(VProbe(doc_many(4), delay=0.0, verdict_for=verdicts), concurrency=1)
+        self.assertEqual([(c["id"], c["verifier"]["verdict"], c["validator_supported"]) for c in a.candidates],
+                         [(c["id"], c["verifier"]["verdict"], c["validator_supported"]) for c in b.candidates])
+        self.assertTrue(any(c["verifier"]["verdict"] == "rejected" for c in a.candidates))
+
+    def test_a_failed_validator_does_not_discard_completed_sibling_verdicts(self):
+        res = self.go(VProbe(doc_many(4), delay=0.0, fail_for=("1",)), concurrency=4)
+        self.assertTrue(res.candidates)
+        self.assertTrue(any(c["validator_supported"] for c in res.candidates))                            # siblings survived
+        self.assertTrue(any(not c["validator_supported"] and c["verifier"]["verdict"] == "needs_validation" for c in res.candidates))
+        res2 = self.go(VProbe(doc_many(4), delay=0.0, raise_for=("2",)), concurrency=4)
+        self.assertTrue(any(c["validator_supported"] for c in res2.candidates))
+
+    def test_cancelled_validators_keep_completed_verdicts(self):
+        ev = threading.Event()
+        p = VProbe(doc_many(4), delay=0.0, on_call=lambda role: ev.set() if role == "validator:0" else None)
+        res = self.go(p, concurrency=1, cancel=ev)
+        self.assertTrue(res.candidates[0]["validator_supported"])                                           # completed before cancellation: kept
+        self.assertTrue(all(not c["validator_supported"] and c["verifier"]["verdict"] == "needs_validation" for c in res.candidates[1:]))
+
+    def test_floor_reserves_final_verification_capacity(self):
+        b = O.Budget("standard", 5, reserve=3, floor=1)
+        self.assertTrue(b.try_spend(2)); self.assertFalse(b.try_spend(1))                          # hunters: 2 slots, never the reserve
+        self.assertTrue(b.try_spend(2, from_reserve=True))                                         # validators/critics: reserve minus the floor
+        self.assertFalse(b.try_spend(1, from_reserve=True))
+        self.assertTrue(b.try_spend(1, from_reserve=True, from_floor=True))                        # final verification keeps its own slot
+        self.assertFalse(b.try_spend(1, from_reserve=True, from_floor=True))
+
+    def test_final_verification_runs_even_when_validators_and_critics_exhaust_the_rest(self):
+        # 5 candidates, max_invocations=8: 1 hunter slot, then 5 validators and critics draw the reserve down to the floor;
+        # the floor still funds the first final verification (previously it would have been skipped for lack of budget).
+        res = self.go(VProbe(doc_many(5), delay=0.0), concurrency=1, max_invocations=8)
+        self.assertEqual(len(res.candidates), 5)
+        self.assertEqual(res.candidates[0]["final_verification"], "accept")
+        self.assertTrue(all(c["final_verification"] == "not_run" for c in res.candidates[1:]))     # honestly reported, not silently skipped
+        self.assertEqual(res.run_status, "incomplete")
+
+    def test_reviewer_provenance_links_candidate_digest_and_invocation(self):
+        res = self.go(VProbe(doc_many(2), delay=0.0), concurrency=2)
+        meta = json.load(open(os.path.join(self.out, "run-metadata.json")))
+        by_inv = {l.get("invocation_id"): l for l in meta["invocations"]}
+        for c in res.candidates:
+            inv = by_inv[c["validator_invocation_id"]]          # the orchestrator recorded which invocation reviewed this candidate
+            self.assertEqual(inv["subject"], {"candidate_id": c["id"], "record_digest": c["record_digest"]})
+            self.assertEqual(inv["role"], c["validator"]["id"])
+
+    def test_invocation_independence_is_separate_from_model_independence(self):
+        p = VProbe(doc_many(1), delay=0.0)
+        p.model = "m"                                                       # the adapter declares the same model its results report
+        res = self.go(p, concurrency=1)
+        c = res.candidates[0]
+        self.assertEqual(c["independence"]["level"], "separate-invocation-same-model")   # same adapter/model: not an independent evaluation
+        self.assertTrue(c["independence"]["limitation"])
+        self.assertEqual(c["independence_errors"], [])
+        self.assertFalse(c["confirmed_by_agent"])
+
+
 class Integrity(Base):
     """Owner review item 4: results of completed, authorised invocations are never lost because a sibling was refused, failed, cancelled or finished late."""
 
