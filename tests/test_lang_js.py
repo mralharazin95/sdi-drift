@@ -87,6 +87,17 @@ class Integration(unittest.TestCase):
         self.assertTrue(any("syntax-heuristic" in u for u in r["uncertainty"]))
         self.assertEqual(r["level"], "lexical-heuristic")  # top-level level unchanged
 
+    def test_entries_syntax_routes_and_middleware(self):
+        r = run({"app.js": "app.use(authMiddleware);\napp.get('/a', requirePerm, (req, res) => { res.json({}); });\napp.post('/b', (req, res) => {});\n"})
+        es = r["entries_syntax"]
+        self.assertEqual(len(es), 2)
+        a, b = es
+        self.assertEqual(a["method"], "GET")
+        self.assertEqual(a["middleware"], ["requirePerm"])
+        self.assertEqual(a["file_middleware"], ["authMiddleware"])
+        self.assertEqual(a["basis"], "syntax-heuristic")
+        self.assertEqual(b["middleware"], [])
+
     def test_recon_routes_labels_and_never_calls_js_parsed(self):
         d = self.mk({"s.js": "app.get('/run', (req, res) => { eval(req.query.c); });\n", "x.rs": "fn main() {}\n"})
         arch = A.recon(d)

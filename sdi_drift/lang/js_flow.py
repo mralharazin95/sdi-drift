@@ -167,6 +167,70 @@ def _call_args(ts: List[Token], open_idx: int) -> Tuple[List[Token], int]:
     return ts[open_idx + 1:j - 1], j
 
 
+_ROUTE_HOSTS = {"app", "router", "server", "api", "fastify", "routes"}
+_ROUTE_METHODS = {"get", "post", "put", "delete", "patch", "all", "head",
+                  "options"}
+
+
+def routes(src: str) -> List[dict]:
+    """Statement-level route registrations: host.METHOD('path', [mw...], handler).
+    middleware = ident args between the path and the final handler arg; the
+    handler's params are reported when it is an inline function/arrow. A route
+    with no middleware args carries middleware=[] and the caller decides what
+    that means (file-level app.use is reported separately). Never raises."""
+    out: List[dict] = []
+    stmts = split_statements(tokenize(src))
+    file_mw: List[str] = []
+    for s in stmts:
+        ts = s.tokens
+        for i in range(len(ts) - 4):
+            if ts[i].kind == "ident" and ts[i].text in _ROUTE_HOSTS \
+                    and ts[i + 1].text == ".":
+                m = ts[i + 2]
+                if m.kind != "ident" or ts[i + 3].text != "(":
+                    continue
+                if m.text == "use":
+                    args, _ = _call_args(ts, i + 3)
+                    for t in args:
+                        if t.kind == "ident" and t.text not in file_mw:
+                            file_mw.append(t.text)
+                    continue
+                if m.text not in _ROUTE_METHODS:
+                    continue
+                args, _ = _call_args(ts, i + 3)
+                parts: List[List[Token]] = [[]]
+                depth = 0
+                for t in args:
+                    if t.text in "([{":
+                        depth += 1
+                    elif t.text in ")]}":
+                        depth -= 1
+                    if t.text == "," and depth == 0:
+                        parts.append([])
+                    else:
+                        parts[-1].append(t)
+                path = None
+                if parts and parts[0] and parts[0][0].kind == "string":
+                    path = parts[0][0].text
+                middle = [t.text for part in parts[1:-1] for t in part
+                          if t.kind == "ident" and t.text not in {"function"}]
+                handler_params: List[str] = []
+                if parts:
+                    last = parts[-1]
+                    idents = [t.text for t in last if t.kind == "ident"]
+                    if any(t.text == "=>" for t in last) or \
+                            (idents and idents[0] == "function"):
+                        handler_params = [p for p in idents
+                                          if p not in {"function"}][:2]
+                out.append({"method": m.text.upper(), "path": path,
+                            "line": m.line, "middleware": middle,
+                            "handler_params": handler_params,
+                            "basis": "syntax-heuristic"})
+    for r in out:
+        r["file_middleware"] = list(file_mw)
+    return out
+
+
 def analyze_source(src: str) -> List[dict]:
     """Candidates for one JS/TS file's text. Never raises."""
     stmts = split_statements(tokenize(src))

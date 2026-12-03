@@ -1,6 +1,7 @@
 import unittest
 
 from sdi_drift.lang.js_flow import analyze_source
+from sdi_drift.lang.js_flow import routes as analyze_routes
 
 VULN_SQL = """
 app.get('/user', (req, res) => {
@@ -88,3 +89,27 @@ function b() { const y = 'safe'; db.query(y); }
 
 if __name__ == "__main__":
     unittest.main()
+
+class RouteTests(unittest.TestCase):
+    def test_basic_route_with_handler_params(self):
+        rs = analyze_routes("app.get('/u/:id', (req, res) => { res.json({}); });")
+        self.assertEqual(len(rs), 1)
+        self.assertEqual(rs[0]["method"], "GET")
+        self.assertEqual(rs[0]["path"], "/u/:id")
+        self.assertEqual(rs[0]["handler_params"], ["req", "res"])
+        self.assertEqual(rs[0]["middleware"], [])
+
+    def test_route_middleware_extracted(self):
+        rs = analyze_routes("router.post('/pay', requireAuth, csrf, (req, res) => {});")
+        self.assertEqual(rs[0]["middleware"], ["requireAuth", "csrf"])
+
+    def test_file_level_use_reported_separately(self):
+        rs = analyze_routes("app.use(authMiddleware);\napp.get('/a', (req, res) => {});")
+        self.assertEqual(rs[0]["file_middleware"], ["authMiddleware"])
+        self.assertEqual(rs[0]["middleware"], [])
+
+    def test_no_route_negative(self):
+        self.assertEqual(analyze_routes("const x = 1; res.json(x);"), [])
+
+    def test_never_raises(self):
+        analyze_routes("app.get( ;;; router.use(")

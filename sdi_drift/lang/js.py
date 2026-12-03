@@ -43,6 +43,7 @@ def analyze(root: str, files: List[str]) -> Dict:
     sens: List[Dict] = []
     flows: List[Dict] = []
     flows_syntax: List[Dict] = []
+    entries_syntax: List[Dict] = []
     unc: List[str] = []
     n_files = 0
     for rel in sorted(f for f in files if os.path.splitext(f)[1].lower() in EXT):
@@ -54,6 +55,16 @@ def analyze(root: str, files: List[str]) -> Dict:
             unc.append(f"{rel}: very long lines, likely minified or generated; not analysed")
             continue
         n_files += 1
+        for r in js_flow.routes(text):
+            entries_syntax.append({
+                "file": rel, "line": r["line"], "kind": "http-route",
+                "method": r["method"], "path": r["path"],
+                "middleware": r["middleware"],
+                "file_middleware": r["file_middleware"],
+                "handler_params": r["handler_params"],
+                "basis": "syntax-heuristic",
+                "auth_note": "middleware lists are name hints only; whether a middleware enforces auth is not known",
+            })
         for c in js_flow.analyze_source(text):
             flows_syntax.append({
                 "id": "", "state": "SYNTAX_CANDIDATE",
@@ -101,4 +112,4 @@ def analyze(root: str, files: List[str]) -> Dict:
             "framework middleware, decorators-as-auth, GraphQL resolvers, template engines and bundler output are not understood",
             "LEVEL syntax-heuristic (flows_syntax): " + SYNTAX_LEVEL]
     return {"schema": "sdi-lang-js/1", "level": LEVEL, "languages": ["javascript", "typescript"], "files_read": n_files, "entries": entries[:500], "auth": auth[:200],
-            "sinks": sinks[:500], "sensitive": sens[:200], "flows": flows[:300], "flows_syntax": flows_syntax[:300], "uncertainty": unc[:100], "confirmed": False}
+            "sinks": sinks[:500], "sensitive": sens[:200], "flows": flows[:300], "flows_syntax": flows_syntax[:300], "entries_syntax": entries_syntax[:500], "uncertainty": unc[:100], "confirmed": False}
