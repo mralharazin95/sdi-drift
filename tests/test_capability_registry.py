@@ -32,6 +32,29 @@ class Registry(unittest.TestCase):
             for t in c["automated_test_evidence"]:
                 self.assertTrue(os.path.isfile(os.path.join(ROOT, t)), t)
 
+    def test_automated_reconciliation_of_the_whole_registry(self):
+        self.assertEqual(B.reconcile(self.r), [])
+        sm = self.r["summary"]
+        self.assertEqual(sum(sm["by_status"].values()), sm["total"]); self.assertEqual(sm["total"], len(self.r["capabilities"]))
+        self.assertEqual(sm["attack_class_entries"] + sm["process_entries"], sm["total"])
+
+    def test_reconciliation_detects_tampering(self):
+        import copy
+        bad = copy.deepcopy(self.r); bad["summary"]["by_status"]["MISSING"] += 1
+        self.assertTrue(B.reconcile(bad))                       # the 114+51+8+1 = 174 vs 175 kind of mistake
+        bad = copy.deepcopy(self.r); bad["capabilities"].pop()
+        self.assertTrue(B.reconcile(bad))                       # an entry silently removed
+        bad = copy.deepcopy(self.r); bad["capabilities"][0]["status"] = "VERIFIED"
+        self.assertTrue(B.reconcile(bad))
+        bad = copy.deepcopy(self.r); bad["capabilities"][1]["id"] = bad["capabilities"][0]["id"]
+        self.assertTrue(B.reconcile(bad))
+        bad = copy.deepcopy(self.r); bad["capabilities"][0]["real_agent_validation"] = "PASSED"
+        self.assertTrue(B.reconcile(bad))
+
+    def test_docs_quote_the_registry_total(self):
+        doc = open(os.path.join(ROOT, "docs", "remediation", "parity", "PARITY_MATRIX.md")).read()
+        self.assertIn(f"{self.r['summary']['total']} entries", doc)
+
     def test_no_overclaim(self):
         s = json.dumps(self.r)
         self.assertNotIn("VERIFIED", s.replace("not VERIFIED", "").replace("NOT VERIFIED", "").replace("No entry is VERIFIED", ""))

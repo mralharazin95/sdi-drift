@@ -2791,19 +2791,20 @@
    "kind": "process",
    "name": "Data-flow analysis",
    "upstream_reference": "RECONNAISSANCE.md Agent 1c",
-   "required_behavior": "Trace attacker input to sinks",
-   "current_implementation": "arch.py data_flows: entry to known sink within one call hop (Python)",
-   "status": "PARTIAL",
+   "required_behavior": "Trace attacker input to sinks across functions and files with sanitizer awareness and explicit uncertainty",
+   "current_implementation": "sdi_drift/dataflow.py: interprocedural, cross-file taint tracking (Python) with sources, sinks, sanitizers per sink class, validation guards, trust-boundary transitions and an uncertainty list; wired into recon (architecture.json), routing and hunter prompts",
+   "status": "IMPLEMENTED_UNIT_TESTED",
    "priority": "P1",
    "dependencies": [
     "entry-points"
    ],
-   "acceptance_criteria": "Multi-hop interprocedural flow with sanitizer recognition",
+   "acceptance_criteria": "Measured precision and recall on a labelled multi-file fixture with real agents and independent review",
    "automated_test_evidence": [
-    "tests/test_audit.py"
+    "tests/test_dataflow.py",
+    "tests/test_routing_integration.py"
    ],
    "real_agent_validation": "NOT_RUN",
-   "limitations": "One call hop only; no taint tracking"
+   "limitations": "Python only; flow-insensitive per function; no alias/heap model, dynamic dispatch, middleware or stored (second-order) flows; flows are candidates, never findings; unmeasured false-positive rate"
   },
   {
    "id": "CAP-P07",
@@ -2831,17 +2832,19 @@
    "kind": "process",
    "name": "Business-logic analysis",
    "upstream_reference": "ATTACK-CLASSES.md",
-   "required_behavior": "Find workflow, state-machine, limit and money-handling flaws",
-   "current_implementation": "business-logic and financial playbooks (agent prompt only)",
-   "status": "GUIDANCE_ONLY",
+   "required_behavior": "Find ownership, tenant, state-transition, transaction and amount flaws, and check application-specific invariants",
+   "current_implementation": "sdi_drift/invariants.py: BL-OWNERSHIP, BL-TENANT, BL-STATE, BL-TXN, BL-WORKFLOW, BL-AMOUNT heuristics plus executable `.sdi-invariants.json` (must_check_before_call, tenant_column), state-transition extraction; wired into recon, routing and hunter prompts; business-logic and financial playbooks remain prompt guidance",
+   "status": "PARTIAL",
    "priority": "P1",
    "dependencies": [],
-   "acceptance_criteria": "An executable invariant or state-machine extractor with a negative control",
+   "acceptance_criteria": "Labelled vulnerable and clean multi-step fixtures measured with real agents; framework-aware ownership and tenant models",
    "automated_test_evidence": [
+    "tests/test_invariants.py",
+    "tests/test_routing_integration.py",
     "tests/test_playbooks.py"
    ],
    "real_agent_validation": "NOT_RUN",
-   "limitations": "No executable analysis exists"
+   "limitations": "Python only; naming-convention heuristics; candidates only; middleware, ORMs with scoped managers and row-level security are not seen; no confirmation of any candidate"
   },
   {
    "id": "CAP-P09",
@@ -2891,16 +2894,18 @@
    "name": "Parallel hunter orchestration",
    "upstream_reference": "HUNTING.md waves",
    "required_behavior": "Run independent hunters concurrently within budget",
-   "current_implementation": "None: hunters run sequentially in run_audit",
-   "status": "MISSING",
+   "current_implementation": "orchestrate.run_audit(concurrency<=4, cancel): hunters of a wave run in isolated fresh workspaces, atomic Budget.try_spend, deterministic merge in fixed order, cross-hunter dedup, failure and cancellation handling; CLI --concurrency; validators, critics and final verification stay sequential",
+   "status": "IMPLEMENTED_UNIT_TESTED",
    "priority": "P2",
    "dependencies": [
     "coverage-hunting"
    ],
-   "acceptance_criteria": "Concurrent hunters with atomic budget accounting and deterministic merge",
-   "automated_test_evidence": [],
+   "acceptance_criteria": "Real-agent parallel run on the frozen fixture with measured provider concurrency and spend",
+   "automated_test_evidence": [
+    "tests/test_parallel_hunters.py"
+   ],
    "real_agent_validation": "NOT_RUN",
-   "limitations": "Sequential only"
+   "limitations": "Scripted adapters only; token and USD budgets are enforced by the egress proxy, not by the orchestrator invocation counter; validator parallelism not implemented"
   },
   {
    "id": "CAP-P12",
@@ -3119,6 +3124,41 @@
    ],
    "real_agent_validation": "NOT_RUN",
    "limitations": "Findings array only; not equivalent to functional implementation"
+  },
+  {
+   "id": "CAP-P23",
+   "key": "routing",
+   "kind": "process",
+   "name": "Evidence-driven hunter and attack-class routing",
+   "upstream_reference": "HUNTING.md hunter selection",
+   "required_behavior": "Choose and order hunters and attack classes from architecture evidence, skip redundant work, record coverage gaps",
+   "current_implementation": "sdi_drift/routing.py: plan() scores playbooks from taint flows, business-logic candidates and signals, assigns each attack class once, records skipped hunters and coverage gaps; used by run_audit and the hunter prompt",
+   "status": "IMPLEMENTED_UNIT_TESTED",
+   "priority": "P1",
+   "dependencies": [
+    "data-flow",
+    "business-logic"
+   ],
+   "acceptance_criteria": "Measured effect on detection and cost with real agents",
+   "automated_test_evidence": [
+    "tests/test_routing_integration.py"
+   ],
+   "real_agent_validation": "NOT_RUN",
+   "limitations": "Scores are heuristic weights; routing orders work, it never marks anything covered; unmeasured"
   }
- ]
+ ],
+ "summary": {
+  "total": 176,
+  "by_status": {
+   "MISSING": 0,
+   "PARTIAL": 51,
+   "GUIDANCE_ONLY": 113,
+   "IMPLEMENTED_UNIT_TESTED": 11,
+   "SCHEMA_DIFFERENCE": 0,
+   "OPTIONAL_FEATURE": 1
+  },
+  "attack_class_entries": 153,
+  "process_entries": 23,
+  "note": "by_status values sum to total (checked by reconcile). Statuses are the author reading and none is marked verified; GUIDANCE_ONLY is prompt text, not detection coverage."
+ }
 }

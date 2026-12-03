@@ -233,6 +233,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
     ar.add_argument("--out", default="sdi-drift-out")
     ar.add_argument("--profile", default="standard", choices=["quick", "standard", "deep"])
     ar.add_argument("--max-invocations", type=int, help="hard cap on agent invocations; reserves for validation are held back from hunters")
+    ar.add_argument("--concurrency", type=int, default=1, help="run the hunters of a wave in parallel, at most 4 (default 1 = sequential)")
     ar.add_argument("--agent-cmd", required=True, help="agent command, split like a shell would but run WITHOUT a shell; reads the prompt on stdin (or use {prompt_file}); prints the reply")
     ar.add_argument("--validator-agent-cmd", help="different agent command for validators and critic (recommended: a different model or provider)")
     ar.add_argument("--agent-env", action="append", default=[], help="name of an environment variable to pass to the agent (for example its API key); repeatable; nothing else is inherited")
@@ -332,7 +333,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
             mk = lambda cmd, model, name: O.CommandAdapter(shlex.split(cmd), a.agent_env, model=model, name=name)
         hunter = mk(a.agent_cmd, a.agent_model, "agent-cmd")
         validator = mk(a.validator_agent_cmd, a.validator_model, "validator-cmd") if a.validator_agent_cmd else None
-        res = O.run_audit(a.repo, a.out, hunter, validator, profile=a.profile, max_invocations=a.max_invocations, timeout=a.timeout, key=_E.load_key(a.key_file))
+        res = O.run_audit(a.repo, a.out, hunter, validator, profile=a.profile, max_invocations=a.max_invocations, timeout=a.timeout, key=_E.load_key(a.key_file), concurrency=a.concurrency)
         print(f"audit run {res.run_status}: {res.agents_launched} agent invocation(s), {len(res.candidates)} candidate(s), {len(res.dropped)} dropped by checks; report: {a.out}/REPORT.md")
         for r in res.incomplete_reasons:
             print("  incomplete: " + r)

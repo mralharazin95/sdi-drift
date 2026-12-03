@@ -44,3 +44,10 @@ Only after the user says to repair. Use `sdi-drift fix --scan-cmd ... --test-cmd
 2. Run `sdi-drift revalidate` against the last ledger and review the reopened units.
 3. Look at changes to authentication, authorization, input handling, dependencies and CI files by hand even when the scanner is quiet.
 4. Report drift, reintroduced findings and non-comparable steps. Do not describe the result as proof of safety.
+
+## Static leads available to every audit workflow (Python only)
+`sdi-drift recon` and `sdi-drift audit-run` produce three kinds of leads in `architecture.json`. They are candidates for you to verify, never findings, never coverage and never proof of safety.
+- `taint_analysis`: source-to-sink flows across functions and files, each with state TAINTED, MITIGATED, VALIDATED or SANITIZED, the call path, the trust-boundary transition and an `uncertainty` list of what the analysis could not follow. Read SANITIZED and VALIDATED flows too and check whether the control is adequate.
+- `business_logic`: ownership, tenant, state-transition, transaction, workflow and amount candidates. A repository can add its own executable rules in `.sdi-invariants.json` (kinds `must_check_before_call` and `tenant_column`); malformed rules are reported as not checked.
+- `routing_plan`: which hunters to run first and which attack classes each should trace, with the evidence, the hunters skipped as redundant and the coverage gaps.
+`sdi-drift audit-run --concurrency N` (at most 4) runs hunters in parallel in isolated workspaces under the same invocation cap. Use it only when your agent and account allow concurrent sessions. Cancelling stops new invocations from starting.

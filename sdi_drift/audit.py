@@ -110,6 +110,9 @@ def recon(root: str, max_files: int = 5000) -> Dict:
     sig = {k: sorted(set(v))[:20] for k, v in sorted(signals.items())}
     from . import arch as _arch
     facts = _arch.build(root, files)
+    from . import dataflow as _df, invariants as _inv
+    taint = _df.analyze(root, files)
+    logic = _inv.analyze(root, files)
     ep = entry_points[:200]
     return {
         "schema": ARCH_SCHEMA,
@@ -120,6 +123,7 @@ def recon(root: str, max_files: int = 5000) -> Dict:
         "signals": sig,
         "entry_points": ep,
         **facts,
+        "taint_analysis": taint, "business_logic": logic,
         "known_limitations": facts["analysis_limits"] + ["regex signals are keyword hints and can be wrong in both directions",
                                                           "an empty field means nothing was found by this analysis; see `undetermined` for the reason"],
         "source_paths": [f for f in files if os.path.splitext(f)[1].lower() in LANGS],

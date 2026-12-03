@@ -19,12 +19,12 @@ P = [
  ("trust-boundaries", "Trust-boundary analysis", "RECONNAISSANCE.md architecture summary", "Identify boundaries between principals", "arch.py boundaries (TB-network heuristic from handlers and sinks)", "PARTIAL", ["tests/test_audit.py"], ["recon"], "Boundaries for IPC, queues, tenants and cloud identities", "One boundary kind is derived automatically", "P1"),
  ("entry-points", "Entry-point identification", "RECONNAISSANCE.md Agent 1c", "List externally reachable entry surfaces", "arch.py: http handlers, cli, argparse (Python AST)", "PARTIAL", ["tests/test_audit.py"], ["recon"], "Entry points for JS/TS, Go, Java at minimum", "Python only", "P1"),
  ("authn-authz", "Authentication and authorization analysis", "RECONNAISSANCE.md Agent 1b", "Find auth and authz mechanisms and entries lacking them", "arch.py auth/authz decorator and call lists, unauth_entries with caveat", "PARTIAL", ["tests/test_audit.py"], ["entry-points"], "Middleware and framework-config auth is recognized", "Middleware and gateway auth is not seen", "P1"),
- ("data-flow", "Data-flow analysis", "RECONNAISSANCE.md Agent 1c", "Trace attacker input to sinks", "arch.py data_flows: entry to known sink within one call hop (Python)", "PARTIAL", ["tests/test_audit.py"], ["entry-points"], "Multi-hop interprocedural flow with sanitizer recognition", "One call hop only; no taint tracking", "P1"),
+ ("data-flow", "Data-flow analysis", "RECONNAISSANCE.md Agent 1c", "Trace attacker input to sinks across functions and files with sanitizer awareness and explicit uncertainty", "sdi_drift/dataflow.py: interprocedural, cross-file taint tracking (Python) with sources, sinks, sanitizers per sink class, validation guards, trust-boundary transitions and an uncertainty list; wired into recon (architecture.json), routing and hunter prompts", "IMPLEMENTED_UNIT_TESTED", ["tests/test_dataflow.py", "tests/test_routing_integration.py"], ["entry-points"], "Measured precision and recall on a labelled multi-file fixture with real agents and independent review", "Python only; flow-insensitive per function; no alias/heap model, dynamic dispatch, middleware or stored (second-order) flows; flows are candidates, never findings; unmeasured false-positive rate", "P1"),
  ("sensitive-assets", "Sensitive asset identification", "RECONNAISSANCE.md Agent 1b", "List secrets, personal data and privileged resources", "arch.py sensitive: env reads, sensitive modules (Python)", "PARTIAL", ["tests/test_audit.py"], ["recon"], "Schema and storage based data classification", "Environment and module heuristics", "P2"),
- ("business-logic", "Business-logic analysis", "ATTACK-CLASSES.md", "Find workflow, state-machine, limit and money-handling flaws", "business-logic and financial playbooks (agent prompt only)", "GUIDANCE_ONLY", ["tests/test_playbooks.py"], [], "An executable invariant or state-machine extractor with a negative control", "No executable analysis exists", "P1"),
+ ("business-logic", "Business-logic analysis", "ATTACK-CLASSES.md", "Find ownership, tenant, state-transition, transaction and amount flaws, and check application-specific invariants", "sdi_drift/invariants.py: BL-OWNERSHIP, BL-TENANT, BL-STATE, BL-TXN, BL-WORKFLOW, BL-AMOUNT heuristics plus executable `.sdi-invariants.json` (must_check_before_call, tenant_column), state-transition extraction; wired into recon, routing and hunter prompts; business-logic and financial playbooks remain prompt guidance", "PARTIAL", ["tests/test_invariants.py", "tests/test_routing_integration.py", "tests/test_playbooks.py"], [], "Labelled vulnerable and clean multi-step fixtures measured with real agents; framework-aware ownership and tenant models", "Python only; naming-convention heuristics; candidates only; middleware, ORMs with scoped managers and row-level security are not seen; no confirmation of any candidate", "P1"),
  ("coverage-hunting", "Coverage-driven vulnerability hunting", "HUNTING.md Phase 2", "Hunt against a deterministic coverage ledger", "sdi_drift/coverage.py (derive_units, seed_ledger, link_candidates) and orchestrate.run_audit waves", "IMPLEMENTED_UNIT_TESTED", ["tests/test_orchestrate.py", "tests/test_audit.py"], ["recon"], "Real-agent run on the frozen fixture", "Only scripted test adapters have run it", "P1"),
  ("playbooks", "Specialized security playbooks", "domain files", "Domain guidance per attack class", "hunting_playbooks.json (23) plus attack_class_catalog.json (112 own-words entries) wired into hunter_prompt; security_domains.json (16 domains: discovery, evidence, validation, false-positive controls, remediation) wired into hunter, validator, final prompts and NEEDS-VALIDATION.md", "GUIDANCE_ONLY", ["tests/test_playbooks.py", "tests/test_attack_class_catalog.py", "tests/test_security_domains.py"], [], "Per-domain evidence, validation, false-positive and remediation fields (see registry batch 2)", "Prompt text; detection effectiveness unmeasured", "P1"),
- ("parallel-hunters", "Parallel hunter orchestration", "HUNTING.md waves", "Run independent hunters concurrently within budget", "None: hunters run sequentially in run_audit", "MISSING", [], ["coverage-hunting"], "Concurrent hunters with atomic budget accounting and deterministic merge", "Sequential only", "P2"),
+ ("parallel-hunters", "Parallel hunter orchestration", "HUNTING.md waves", "Run independent hunters concurrently within budget", "orchestrate.run_audit(concurrency<=4, cancel): hunters of a wave run in isolated fresh workspaces, atomic Budget.try_spend, deterministic merge in fixed order, cross-hunter dedup, failure and cancellation handling; CLI --concurrency; validators, critics and final verification stay sequential", "IMPLEMENTED_UNIT_TESTED", ["tests/test_parallel_hunters.py"], ["coverage-hunting"], "Real-agent parallel run on the frozen fixture with measured provider concurrency and spend", "Scripted adapters only; token and USD budgets are enforced by the egress proxy, not by the orchestrator invocation counter; validator parallelism not implemented", "P2"),
  ("candidate-validation", "Adversarial candidate validation", "VALIDATION-AND-REPORTING.md Phase 3", "Independent validator tries to refute each candidate", "orchestrate validator role; rejection needs a reason; 'confirmed' claims ignored", "IMPLEMENTED_UNIT_TESTED", ["tests/test_orchestrate.py"], ["coverage-hunting"], "Real-agent run measuring false-positive removal", "Validator may share adapter and model with the hunter (recorded in metadata)", "P1"),
  ("fp-elimination", "False-positive elimination", "VALIDATION-AND-REPORTING.md", "Remove unsupported candidates with recorded reasons", "validator rejection plus critic and final roles; dropped_candidates recorded; per-domain false-positive controls in validator prompts", "PARTIAL", ["tests/test_orchestrate.py"], ["candidate-validation"], "Measured false-positive rate on a labelled fixture", "Not measured", "P1"),
  ("critics-followup", "Coverage critics and follow-up hunting", "HUNTING.md critic waves", "Critic finds uncovered areas; bounded follow-up hunting", "audit.critic, coverage.follow_up and bounded loop (NEW-05)", "IMPLEMENTED_UNIT_TESTED", ["tests/test_orchestrate.py", "tests/test_audit.py"], ["coverage-hunting"], "Real-agent run", "Scripted adapters only", "P1"),
@@ -36,6 +36,7 @@ P = [
  ("budget", "Budget-aware audit completion", "(extra, upstream has no equivalent)", "Finish a useful audit inside token, call and time limits", "audit.PROFILES budget reservation, orchestrate Budget, egress proxy", "IMPLEMENTED_UNIT_TESTED", ["tests/test_orchestrate.py", "tests/test_r17_budget.py"], [], "Real-run accounting check", "Provider token counts are estimates", "P1"),
  ("native-workflows", "Native agent workflows (Claude Code, Codex)", "SKILL.md (entry skill)", "Six user-facing workflows in the host agent without an API key", "skills/sdi-drift-workflows plus sdi-drift and sdi-drift-audit skills, skills/install.py", "PARTIAL", ["tests/test_workflows_skill.py", "tests/test_skills_compat.py", "tests/test_native_smoke_prepare.py"], [], "A real Claude Code and Codex smoke test recorded by the owner", "Structural tests only: neither agent has been run with the skills", "P1"),
  ("interop", "Cloudflare artifact import and export", "report-schema.json", "Exchange findings without trusting imports", "sdi_drift/interop/cloudflare.py", "OPTIONAL_FEATURE", ["tests/test_interop_cloudflare.py"], [], "Ledger import and export", "Findings array only; not equivalent to functional implementation", "P3"),
+ ("routing", "Evidence-driven hunter and attack-class routing", "HUNTING.md hunter selection", "Choose and order hunters and attack classes from architecture evidence, skip redundant work, record coverage gaps", "sdi_drift/routing.py: plan() scores playbooks from taint flows, business-logic candidates and signals, assigns each attack class once, records skipped hunters and coverage gaps; used by run_audit and the hunter prompt", "IMPLEMENTED_UNIT_TESTED", ["tests/test_routing_integration.py"], ["data-flow", "business-logic"], "Measured effect on detection and cost with real agents", "Scores are heuristic weights; routing orders work, it never marks anything covered; unmeasured", "P1"),
 ]
 
 
@@ -63,11 +64,44 @@ def build():
         reg["capabilities"].append({"id": f"CAP-P{i:02d}", "key": cid, "kind": "process", "name": name, "upstream_reference": ref, "required_behavior": req,
                                     "current_implementation": cur, "status": st, "priority": pri, "dependencies": deps, "acceptance_criteria": acc,
                                     "automated_test_evidence": tests, "real_agent_validation": "NOT_RUN", "limitations": lim})
+    reg["summary"] = summarize(reg)
     return reg
+
+
+def summarize(reg):
+    import collections
+    cs = reg["capabilities"]
+    by = collections.Counter(c["status"] for c in cs)
+    return {"total": len(cs), "by_status": {k: by.get(k, 0) for k in STATUSES}, "attack_class_entries": sum(1 for c in cs if c["kind"] == "attack_class"),
+            "process_entries": sum(1 for c in cs if c["kind"] == "process"),
+            "note": "by_status values sum to total (checked by reconcile). Statuses are the author reading and none is marked verified; GUIDANCE_ONLY is prompt text, not detection coverage."}
+
+
+def reconcile(reg):
+    """Automated reconciliation of the whole registry. Returns a list of error strings (empty = consistent)."""
+    errs = []
+    cs = reg.get("capabilities", [])
+    ids = [c.get("id") for c in cs]
+    if len(ids) != len(set(ids)):
+        errs.append("duplicate ids")
+    for c in cs:
+        if c.get("status") not in STATUSES:
+            errs.append(f"{c.get('id')}: unknown status {c.get('status')}")
+        if c.get("real_agent_validation") != "NOT_RUN":
+            errs.append(f"{c.get('id')}: real_agent_validation must be NOT_RUN until a recorded real run exists")
+    sm = reg.get("summary", {})
+    calc = summarize(reg)
+    if sm.get("total") != len(cs) or sm.get("by_status") != calc["by_status"]:
+        errs.append("summary does not match the entries")
+    if sum(calc["by_status"].values()) != len(cs):
+        errs.append("status counts do not add up to the total")
+    if calc["attack_class_entries"] + calc["process_entries"] != len(cs):
+        errs.append("kind counts do not add up to the total")
+    return errs
 
 
 if __name__ == "__main__":
     r = build(); p = os.path.join(ROOT, "docs", "remediation", "parity", "CAPABILITY_REGISTRY.json")
     json.dump(r, open(p, "w"), indent=1); open(p, "a").write("\n")
     import collections
-    print(len(r["capabilities"]), dict(collections.Counter(c["status"] for c in r["capabilities"])))
+    print(len(r["capabilities"]), r["summary"]["by_status"], reconcile(r) or "reconciled")
