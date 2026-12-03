@@ -1,0 +1,614 @@
+[
+ {
+  "file": "AI-AND-LLM.md",
+  "class": "Indirect injection through retrieved or ingested content"
+ },
+ {
+  "file": "AI-AND-LLM.md",
+  "class": "Cross-session or cross-tenant context bleed"
+ },
+ {
+  "file": "AI-AND-LLM.md",
+  "class": "Persistent memory poisoning"
+ },
+ {
+  "file": "AI-AND-LLM.md",
+  "class": "Prompt role and provenance confusion"
+ },
+ {
+  "file": "AI-AND-LLM.md",
+  "class": "Tool-argument injection into a downstream sink"
+ },
+ {
+  "file": "AI-AND-LLM.md",
+  "class": "Excessive agency and confused-deputy authority"
+ },
+ {
+  "file": "AI-AND-LLM.md",
+  "class": "Action-confirmation and approval binding"
+ },
+ {
+  "file": "AI-AND-LLM.md",
+  "class": "Tool-schema and dispatcher disagreement"
+ },
+ {
+  "file": "AI-AND-LLM.md",
+  "class": "Unbounded delegated action loops"
+ },
+ {
+  "file": "AI-AND-LLM.md",
+  "class": "Sub-agent and MCP trust inheritance"
+ },
+ {
+  "file": "AI-AND-LLM.md",
+  "class": "MCP server and tool identity confusion"
+ },
+ {
+  "file": "AI-AND-LLM.md",
+  "class": "MCP metadata and schema as policy"
+ },
+ {
+  "file": "AI-AND-LLM.md",
+  "class": "Insecure output rendering"
+ },
+ {
+  "file": "AI-AND-LLM.md",
+  "class": "Sensitive context extraction"
+ },
+ {
+  "file": "CLIENT-SIDE.md",
+  "class": "DOM-based XSS"
+ },
+ {
+  "file": "CLIENT-SIDE.md",
+  "class": "DOM clobbering"
+ },
+ {
+  "file": "CLIENT-SIDE.md",
+  "class": "Prototype pollution and gadget chain"
+ },
+ {
+  "file": "CLIENT-SIDE.md",
+  "class": "`postMessage` origin and source trust"
+ },
+ {
+  "file": "CLIENT-SIDE.md",
+  "class": "Cross-site WebSocket request use"
+ },
+ {
+  "file": "CLIENT-SIDE.md",
+  "class": "Credentialed CORS trust"
+ },
+ {
+  "file": "CLIENT-SIDE.md",
+  "class": "Service-worker registration and scope takeover"
+ },
+ {
+  "file": "CLIENT-SIDE.md",
+  "class": "Service-worker cache and identity confusion"
+ },
+ {
+  "file": "CLIENT-SIDE.md",
+  "class": "Browser-storage disclosure and stale authorization"
+ },
+ {
+  "file": "CLIENT-SIDE.md",
+  "class": "Cross-context storage and broadcast confusion"
+ },
+ {
+  "file": "CLIENT-SIDE.md",
+  "class": "XS-Leaks and cross-origin state oracles"
+ },
+ {
+  "file": "CLIENT-SIDE.md",
+  "class": "Window and opener state disclosure"
+ },
+ {
+  "file": "CLIENT-SIDE.md",
+  "class": "Clickjacking"
+ },
+ {
+  "file": "CLIENT-SIDE.md",
+  "class": "Client-side navigation confusion"
+ },
+ {
+  "file": "CLOUD-AND-DEPLOYMENT.md",
+  "class": "Workload identity overreach"
+ },
+ {
+  "file": "CLOUD-AND-DEPLOYMENT.md",
+  "class": "Cross-account or cross-tenant role confusion"
+ },
+ {
+  "file": "CLOUD-AND-DEPLOYMENT.md",
+  "class": "Application authorization delegated to cloud metadata"
+ },
+ {
+  "file": "CLOUD-AND-DEPLOYMENT.md",
+  "class": "Unexpected service or management-plane reachability"
+ },
+ {
+  "file": "CLOUD-AND-DEPLOYMENT.md",
+  "class": "Trusted-proxy and mesh identity bypass"
+ },
+ {
+  "file": "CLOUD-AND-DEPLOYMENT.md",
+  "class": "Metadata and internal-service reachability"
+ },
+ {
+  "file": "CLOUD-AND-DEPLOYMENT.md",
+  "class": "Host or control-plane capability exposure"
+ },
+ {
+  "file": "CLOUD-AND-DEPLOYMENT.md",
+  "class": "Admission and policy path inconsistency"
+ },
+ {
+  "file": "CLOUD-AND-DEPLOYMENT.md",
+  "class": "Namespace and label trust confusion"
+ },
+ {
+  "file": "CLOUD-AND-DEPLOYMENT.md",
+  "class": "Security-control precedence drift"
+ },
+ {
+  "file": "CLOUD-AND-DEPLOYMENT.md",
+  "class": "Secret exposure across workload boundaries"
+ },
+ {
+  "file": "CLOUD-AND-DEPLOYMENT.md",
+  "class": "Credential renewal and outage fallback"
+ },
+ {
+  "file": "CLOUD-AND-DEPLOYMENT.md",
+  "class": "Object and signed-URL policy confusion"
+ },
+ {
+  "file": "CLOUD-AND-DEPLOYMENT.md",
+  "class": "Event-source identity confusion"
+ },
+ {
+  "file": "CLOUD-AND-DEPLOYMENT.md",
+  "class": "Edge/runtime boundary mismatch"
+ },
+ {
+  "file": "DATA-ISOLATION-AND-LIFECYCLE.md",
+  "class": "Missing tenant or owner enforcement"
+ },
+ {
+  "file": "DATA-ISOLATION-AND-LIFECYCLE.md",
+  "class": "Composite-key and namespace collision"
+ },
+ {
+  "file": "DATA-ISOLATION-AND-LIFECYCLE.md",
+  "class": "Policy and query disagreement"
+ },
+ {
+  "file": "DATA-ISOLATION-AND-LIFECYCLE.md",
+  "class": "Blob and signed-reference overreach"
+ },
+ {
+  "file": "DATA-ISOLATION-AND-LIFECYCLE.md",
+  "class": "Search, cache, and index ACL drift"
+ },
+ {
+  "file": "DATA-ISOLATION-AND-LIFECYCLE.md",
+  "class": "Analytics, logs, traces, and diagnostics as alternate readers"
+ },
+ {
+  "file": "DATA-ISOLATION-AND-LIFECYCLE.md",
+  "class": "Enumeration and aggregate oracles"
+ },
+ {
+  "file": "DATA-ISOLATION-AND-LIFECYCLE.md",
+  "class": "Export and backup scope expansion"
+ },
+ {
+  "file": "DATA-ISOLATION-AND-LIFECYCLE.md",
+  "class": "Import and restore authority expansion"
+ },
+ {
+  "file": "DATA-ISOLATION-AND-LIFECYCLE.md",
+  "class": "Migration default and ownership confusion"
+ },
+ {
+  "file": "DATA-ISOLATION-AND-LIFECYCLE.md",
+  "class": "Backup and replication boundary drift"
+ },
+ {
+  "file": "DATA-ISOLATION-AND-LIFECYCLE.md",
+  "class": "Soft-delete and tombstone bypass"
+ },
+ {
+  "file": "DATA-ISOLATION-AND-LIFECYCLE.md",
+  "class": "Stale authorization and derived copy use"
+ },
+ {
+  "file": "DATA-ISOLATION-AND-LIFECYCLE.md",
+  "class": "Retention and queued-work overrun"
+ },
+ {
+  "file": "DATA-ISOLATION-AND-LIFECYCLE.md",
+  "class": "Restore reintroduces invalid state"
+ },
+ {
+  "file": "DESKTOP-MOBILE-AND-LOCAL-IPC.md",
+  "class": "Custom-scheme and deep-link ambiguity"
+ },
+ {
+  "file": "DESKTOP-MOBILE-AND-LOCAL-IPC.md",
+  "class": "App and account handoff confusion"
+ },
+ {
+  "file": "DESKTOP-MOBILE-AND-LOCAL-IPC.md",
+  "class": "File-open and intent authority confusion"
+ },
+ {
+  "file": "DESKTOP-MOBILE-AND-LOCAL-IPC.md",
+  "class": "Navigation-origin to bridge confusion"
+ },
+ {
+  "file": "DESKTOP-MOBILE-AND-LOCAL-IPC.md",
+  "class": "Over-broad native bridge capabilities"
+ },
+ {
+  "file": "DESKTOP-MOBILE-AND-LOCAL-IPC.md",
+  "class": "Webview file and universal access"
+ },
+ {
+  "file": "DESKTOP-MOBILE-AND-LOCAL-IPC.md",
+  "class": "IPC peer-authentication gaps"
+ },
+ {
+  "file": "DESKTOP-MOBILE-AND-LOCAL-IPC.md",
+  "class": "Claimed principal versus channel identity"
+ },
+ {
+  "file": "DESKTOP-MOBILE-AND-LOCAL-IPC.md",
+  "class": "Exported service, activity, receiver, or provider overreach"
+ },
+ {
+  "file": "DESKTOP-MOBILE-AND-LOCAL-IPC.md",
+  "class": "IPC lifecycle and correlation confusion"
+ },
+ {
+  "file": "DESKTOP-MOBILE-AND-LOCAL-IPC.md",
+  "class": "Privileged helper as confused deputy"
+ },
+ {
+  "file": "DESKTOP-MOBILE-AND-LOCAL-IPC.md",
+  "class": "Install, update, and repair path trust"
+ },
+ {
+  "file": "DESKTOP-MOBILE-AND-LOCAL-IPC.md",
+  "class": "Local file ownership and TOCTOU"
+ },
+ {
+  "file": "DESKTOP-MOBILE-AND-LOCAL-IPC.md",
+  "class": "Credential-store and local-secret boundary mismatch"
+ },
+ {
+  "file": "DESKTOP-MOBILE-AND-LOCAL-IPC.md",
+  "class": "Account switch, logout, and device restore leakage"
+ },
+ {
+  "file": "DESKTOP-MOBILE-AND-LOCAL-IPC.md",
+  "class": "Pending-action and user-presence confusion"
+ },
+ {
+  "file": "MEMORY-SAFETY-AND-BINARY.md",
+  "class": "Out-of-bounds read or write"
+ },
+ {
+  "file": "MEMORY-SAFETY-AND-BINARY.md",
+  "class": "Integer overflow, underflow, truncation, and signedness"
+ },
+ {
+  "file": "MEMORY-SAFETY-AND-BINARY.md",
+  "class": "Unit and pointer-depth confusion"
+ },
+ {
+  "file": "MEMORY-SAFETY-AND-BINARY.md",
+  "class": "Uninitialized or partially initialized data"
+ },
+ {
+  "file": "MEMORY-SAFETY-AND-BINARY.md",
+  "class": "Use-after-free, stale view, and double free"
+ },
+ {
+  "file": "MEMORY-SAFETY-AND-BINARY.md",
+  "class": "Type confusion and invalid downcast"
+ },
+ {
+  "file": "MEMORY-SAFETY-AND-BINARY.md",
+  "class": "Reference-count and ownership races"
+ },
+ {
+  "file": "MEMORY-SAFETY-AND-BINARY.md",
+  "class": "Shared-state races and TOCTOU"
+ },
+ {
+  "file": "MEMORY-SAFETY-AND-BINARY.md",
+  "class": "Lock-order, deadlock, and starvation"
+ },
+ {
+  "file": "MEMORY-SAFETY-AND-BINARY.md",
+  "class": "Pointer-length and ownership contract mismatch"
+ },
+ {
+  "file": "MEMORY-SAFETY-AND-BINARY.md",
+  "class": "Layout, alignment, and enum disagreement"
+ },
+ {
+  "file": "MEMORY-SAFETY-AND-BINARY.md",
+  "class": "Unwind, exception, and thread-affinity violations"
+ },
+ {
+  "file": "MEMORY-SAFETY-AND-BINARY.md",
+  "class": "Library, plugin, and executable search-order trust"
+ },
+ {
+  "file": "MEMORY-SAFETY-AND-BINARY.md",
+  "class": "Missing artifact identity or signature binding"
+ },
+ {
+  "file": "MEMORY-SAFETY-AND-BINARY.md",
+  "class": "Malformed binary metadata and relocation handling"
+ },
+ {
+  "file": "MEMORY-SAFETY-AND-BINARY.md",
+  "class": "JIT and generated-code consistency"
+ },
+ {
+  "file": "MEMORY-SAFETY-AND-BINARY.md",
+  "class": "Unload, reload, and teardown safety"
+ },
+ {
+  "file": "MEMORY-SAFETY-AND-BINARY.md",
+  "class": "User-copy bounds and repeated reads"
+ },
+ {
+  "file": "MEMORY-SAFETY-AND-BINARY.md",
+  "class": "Privileged object lifecycle and dispatch consistency"
+ },
+ {
+  "file": "MEMORY-SAFETY-AND-BINARY.md",
+  "class": "Under-authorized powerful interfaces"
+ },
+ {
+  "file": "PROTOCOLS-RPC-AND-MESSAGING.md",
+  "class": "Message boundary and canonicalization disagreement"
+ },
+ {
+  "file": "PROTOCOLS-RPC-AND-MESSAGING.md",
+  "class": "Union, enum, and default confusion"
+ },
+ {
+  "file": "PROTOCOLS-RPC-AND-MESSAGING.md",
+  "class": "Envelope and payload identity mismatch"
+ },
+ {
+  "file": "PROTOCOLS-RPC-AND-MESSAGING.md",
+  "class": "Interceptor and method-path inconsistency"
+ },
+ {
+  "file": "PROTOCOLS-RPC-AND-MESSAGING.md",
+  "class": "Peer identity to application-principal confusion"
+ },
+ {
+  "file": "PROTOCOLS-RPC-AND-MESSAGING.md",
+  "class": "Per-item and streaming authorization gaps"
+ },
+ {
+  "file": "PROTOCOLS-RPC-AND-MESSAGING.md",
+  "class": "Callback and reply-correlation confusion"
+ },
+ {
+  "file": "PROTOCOLS-RPC-AND-MESSAGING.md",
+  "class": "Topic, routing-key, and subscription scope gaps"
+ },
+ {
+  "file": "PROTOCOLS-RPC-AND-MESSAGING.md",
+  "class": "Dead-letter, retry, and diagnostic disclosure"
+ },
+ {
+  "file": "PROTOCOLS-RPC-AND-MESSAGING.md",
+  "class": "Untrusted producer treated as control plane"
+ },
+ {
+  "file": "PROTOCOLS-RPC-AND-MESSAGING.md",
+  "class": "Duplicate delivery and idempotency gaps"
+ },
+ {
+  "file": "PROTOCOLS-RPC-AND-MESSAGING.md",
+  "class": "Out-of-order and stale message acceptance"
+ },
+ {
+  "file": "PROTOCOLS-RPC-AND-MESSAGING.md",
+  "class": "Acknowledgment/commit ordering defects"
+ },
+ {
+  "file": "PROTOCOLS-RPC-AND-MESSAGING.md",
+  "class": "Partial multi-consumer transitions"
+ },
+ {
+  "file": "RESOURCE-EXHAUSTION-AND-AVAILABILITY.md",
+  "class": "Superlinear parsing, matching, or evaluation"
+ },
+ {
+  "file": "RESOURCE-EXHAUSTION-AND-AVAILABILITY.md",
+  "class": "Decompression and representation amplification"
+ },
+ {
+  "file": "RESOURCE-EXHAUSTION-AND-AVAILABILITY.md",
+  "class": "Database and downstream query amplification"
+ },
+ {
+  "file": "RESOURCE-EXHAUSTION-AND-AVAILABILITY.md",
+  "class": "Unbounded buffering and cardinality"
+ },
+ {
+  "file": "RESOURCE-EXHAUSTION-AND-AVAILABILITY.md",
+  "class": "File descriptor, handle, and temporary-resource leaks"
+ },
+ {
+  "file": "RESOURCE-EXHAUSTION-AND-AVAILABILITY.md",
+  "class": "Detached work after cancellation"
+ },
+ {
+  "file": "RESOURCE-EXHAUSTION-AND-AVAILABILITY.md",
+  "class": "Pre-authentication work imbalance"
+ },
+ {
+  "file": "RESOURCE-EXHAUSTION-AND-AVAILABILITY.md",
+  "class": "Quota-accounting scope and reset gaps"
+ },
+ {
+  "file": "RESOURCE-EXHAUSTION-AND-AVAILABILITY.md",
+  "class": "Worker, pool, and priority starvation"
+ },
+ {
+  "file": "RESOURCE-EXHAUSTION-AND-AVAILABILITY.md",
+  "class": "Reachable fatal error or deadlock"
+ },
+ {
+  "file": "RESOURCE-EXHAUSTION-AND-AVAILABILITY.md",
+  "class": "Retry storm and fail-open amplification"
+ },
+ {
+  "file": "RESOURCE-EXHAUSTION-AND-AVAILABILITY.md",
+  "class": "Poison-record and head-of-line blocking"
+ },
+ {
+  "file": "RESOURCE-EXHAUSTION-AND-AVAILABILITY.md",
+  "class": "Unsafe recovery and capacity rollback"
+ },
+ {
+  "file": "SUPPLY-CHAIN-AND-RELEASE.md",
+  "class": "Dependency source and namespace confusion"
+ },
+ {
+  "file": "SUPPLY-CHAIN-AND-RELEASE.md",
+  "class": "Mutable and unbound build inputs"
+ },
+ {
+  "file": "SUPPLY-CHAIN-AND-RELEASE.md",
+  "class": "Generated-source and codegen provenance gaps"
+ },
+ {
+  "file": "SUPPLY-CHAIN-AND-RELEASE.md",
+  "class": "Build-context inclusion"
+ },
+ {
+  "file": "SUPPLY-CHAIN-AND-RELEASE.md",
+  "class": "Untrusted code in a privileged workflow"
+ },
+ {
+  "file": "SUPPLY-CHAIN-AND-RELEASE.md",
+  "class": "Workflow command and expression confusion"
+ },
+ {
+  "file": "SUPPLY-CHAIN-AND-RELEASE.md",
+  "class": "Cache, artifact, and workspace trust mixing"
+ },
+ {
+  "file": "SUPPLY-CHAIN-AND-RELEASE.md",
+  "class": "Automation identity overreach"
+ },
+ {
+  "file": "SUPPLY-CHAIN-AND-RELEASE.md",
+  "class": "Build-to-promotion substitution"
+ },
+ {
+  "file": "SUPPLY-CHAIN-AND-RELEASE.md",
+  "class": "Release authorization and signing-policy gaps"
+ },
+ {
+  "file": "SUPPLY-CHAIN-AND-RELEASE.md",
+  "class": "Update metadata and rollback confusion"
+ },
+ {
+  "file": "SUPPLY-CHAIN-AND-RELEASE.md",
+  "class": "Plugin and extension trust expansion"
+ },
+ {
+  "file": "WEB-PROTOCOL-AND-AUTH.md",
+  "class": "Request framing and desynchronization"
+ },
+ {
+  "file": "WEB-PROTOCOL-AND-AUTH.md",
+  "class": "Web cache poisoning through unkeyed input"
+ },
+ {
+  "file": "WEB-PROTOCOL-AND-AUTH.md",
+  "class": "Cache deception and private-response caching"
+ },
+ {
+  "file": "WEB-PROTOCOL-AND-AUTH.md",
+  "class": "Host and forwarded-header trust"
+ },
+ {
+  "file": "WEB-PROTOCOL-AND-AUTH.md",
+  "class": "Response-header injection"
+ },
+ {
+  "file": "WEB-PROTOCOL-AND-AUTH.md",
+  "class": "Ordinary CSRF"
+ },
+ {
+  "file": "WEB-PROTOCOL-AND-AUTH.md",
+  "class": "Session fixation and invalidation"
+ },
+ {
+  "file": "WEB-PROTOCOL-AND-AUTH.md",
+  "class": "Cookie scope and transport"
+ },
+ {
+  "file": "WEB-PROTOCOL-AND-AUTH.md",
+  "class": "JWT verification and claim binding"
+ },
+ {
+  "file": "WEB-PROTOCOL-AND-AUTH.md",
+  "class": "OAuth/OIDC request and callback binding"
+ },
+ {
+  "file": "WEB-PROTOCOL-AND-AUTH.md",
+  "class": "SAML signed-object and assertion binding"
+ },
+ {
+  "file": "WEB-PROTOCOL-AND-AUTH.md",
+  "class": "MFA enrollment and assurance downgrade"
+ },
+ {
+  "file": "WEB-PROTOCOL-AND-AUTH.md",
+  "class": "Step-up binding and bypass"
+ },
+ {
+  "file": "WEB-PROTOCOL-AND-AUTH.md",
+  "class": "WebAuthn and passkey verification"
+ },
+ {
+  "file": "WEB-PROTOCOL-AND-AUTH.md",
+  "class": "Account linking and identity collision"
+ },
+ {
+  "file": "WEB-PROTOCOL-AND-AUTH.md",
+  "class": "Password reset and broader recovery"
+ },
+ {
+  "file": "WEB-PROTOCOL-AND-AUTH.md",
+  "class": "API-key scope and resource binding"
+ },
+ {
+  "file": "WEB-PROTOCOL-AND-AUTH.md",
+  "class": "API-key exposure and unsafe transport"
+ },
+ {
+  "file": "WEB-PROTOCOL-AND-AUTH.md",
+  "class": "mTLS peer and application-identity confusion"
+ },
+ {
+  "file": "WEB-PROTOCOL-AND-AUTH.md",
+  "class": "Certificate lifecycle fallback"
+ }
+]

@@ -14,7 +14,7 @@ This file records what review actually happened. It creates no approval. Nothing
 | Branch (PR) | Commit | CI | Notes |
 |---|---|---|---|
 | stage4 (#5) | b43edb8 | All 10 jobs green: https://github.com/mralharazin95/sdi-drift/actions/runs/46999241115 (includes live-isolation, 74 mandatory tests, 0 skipped, and gate-selftest) | Last commit with a recorded green run |
-| stage4 (#5) | the commit after b43edb8 (NEW-17/18/19, this record) | NOT YET RUN when this file was written. Check the run for the exact tip before relying on anything here | |
+| stage4 (#5) | 7fbb6e6 (NEW-17/18/19, review record, smoke-test prep) | Run for this commit was in progress when written: https://github.com/mralharazin95/sdi-drift/actions/runs/47002123576 . Confirm the result in Actions; later commits need their own run | |
 | stage0-1, 2, 3, 3b (#1 to #4) | earlier tips listed in the TRACKER "tip CI" table (ae1fe90, 5b7772d, 41599a1, 3e40b7a) were green | The branches have moved since (merges and NEW-04 to NEW-07 commits). Current tips: stage0-1 928633a, stage2 b8f9ea1, stage3 5415927, stage3b e04ec69. A green run on each CURRENT tip is not recorded in this repository and must be confirmed from Actions | |
 
 ## Per-item history
@@ -29,8 +29,10 @@ Commit = where the change landed (`git log --oneline | grep`). "Review" is class
 | NEW-12 TLS/SNI verification, NEW-13 proxy limits, NEW-14 atomic replay registry | bface42 | tests/test_r17_proxy.py, test_replay_registry.py, live-isolation CI job | TLS tested against a local server with a test CA, not against a real provider. Docker behavior only exercised in CI. |
 | NEW-15 atomic reservations, NEW-16 provider-aware metering | 2c1fa82 | tests/test_r17_budget.py, test_ci_gate.py, gate-selftest job | Simulated provider with dummy prices. Usage formats modelled on documentation. |
 | Option A fixture, native skill tests, policy, authorization package | d57e562, b43edb8 | test_fixture_frozen, test_skills_compat, test_option_a_policy | Fixture and ground truth have the same author. |
-| NEW-17 count_tokens reservation, NEW-18 worst case and request-body policy | commit after b43edb8 | tests/test_r17_count_tokens.py, test_option_a_policy.py | Simulated provider. The real count_tokens endpoint was never called. Vendor docs call the count an estimate. Worst case USD 6.71 is arithmetic. The provider-side spend limit is not confirmed on the owner's account. |
-| NEW-19 fixture provenance | same | test_fixture_frozen.py Provenance | Local deterministic repository, commit 5dc1045734bc1a0dbbf49fc1a91fc967b82e52f9, tree e6c36dcfbfe69cc6beb51fb2ee1b306fa9dc2b70. Not hosted. Independent review of the 4 vulnerabilities and 4 negative controls NOT done. |
+| NEW-17 count_tokens reservation, NEW-18 worst case and request-body policy | 117f0d4 | tests/test_r17_count_tokens.py, test_option_a_policy.py | Simulated provider. The real count_tokens endpoint was never called. Vendor docs call the count an estimate. Worst case USD 6.71 is arithmetic. The provider-side spend limit is not confirmed on the owner's account. |
+| NEW-19 fixture provenance | 7fbb6e6 | test_fixture_frozen.py Provenance | Local deterministic repository, commit 5dc1045734bc1a0dbbf49fc1a91fc967b82e52f9, tree e6c36dcfbfe69cc6beb51fb2ee1b306fa9dc2b70. Not hosted. Independent review of the 4 vulnerabilities and 4 negative controls NOT done. |
+
+| NEW-20 optional interop, NEW-21 parity map | later stage4 commit | test_interop_cloudflare.py, test_parity_docs.py | Interop is structural only. Parity map is heuristic and shows NOT PARITY. |
 
 ## Verification limits that still stand
 - No independently executed security test exists. All execution evidence is the repository's own tests.
